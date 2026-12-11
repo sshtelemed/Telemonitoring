@@ -157,7 +157,9 @@ async function boot() {
     await liff.init({ liffId: LIFF_ID });
   } catch (err) {
     console.error(err);
-    return screenMessage('เปิดแอปไม่สำเร็จ', 'กรุณาเปิดจากเมนูใน LINE อีกครั้ง');
+    const detail = `${err?.code || ''} ${err?.message || err || ''}`.trim().slice(0, 200);
+    return screenMessage('เปิดแอปไม่สำเร็จ', 'กรุณาเปิดจากเมนูใน LINE อีกครั้ง',
+      `<p style="font-size:12px;color:#8a94a6;word-break:break-all;margin-top:12px">รหัสสำหรับเจ้าหน้าที่: ${esc(detail)}<br>LIFF ${esc(LIFF_ID)}<br>${esc(location.origin + location.pathname)}</p>`);
   }
   if (!liff.isLoggedIn()) {
     liff.login({ redirectUri: location.href });
