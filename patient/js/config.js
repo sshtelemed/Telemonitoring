@@ -7,7 +7,7 @@ export const GAS_URL = 'https://script.google.com/macros/s/AKfycbyuitaTE9ei-58t7
 // ชื่อโรงพยาบาลที่แสดงบนหน้าจอคนไข้ (แต่ละโรงพยาบาลใช้ระบบคนละชุด)
 export const HOSPITAL_NAME = 'สมิติเวช ศรีราชา';
 
-export const LIFF_ID = '2012542510-Q5Uj6vLM';
+export const LIFF_ID = '2012542510-NvsOl03A';
 export const OA_BASIC_ID = '@sshtele';
 
 // เบอร์โทรโรงพยาบาลสำหรับปุ่ม "โทรหาโรงพยาบาล" (เว้นว่าง = ซ่อนปุ่ม)
