@@ -1,0 +1,1158 @@
+// ============================================================
+// Telemonitoring — เว็บหลังบ้าน (พยาบาล / แพทย์ / Admin)
+// ============================================================
+// ต้นแบบ Google Sheets: ข้อมูลผ่าน Apps Script (ย้ายไป Firebase ได้โดยเปลี่ยนเฉพาะบรรทัด import นี้)
+import {
+  initializeApp, getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail,
+  getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
+  onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
+  getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL,
+} from './gas-firebase.js';
+
+import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js';
+import {
+  GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName,
+} from './evaluate.js';
+
+const APP_NAME = 'Telemonitoring';
+
+const fbApp = initializeApp(firebaseConfig);
+const auth = getAuth(fbApp);
+const db = getFirestore(fbApp);
+const fns = getFunctions(fbApp, REGION);
+const storage = getStorage(fbApp);
+const call = (name, data) => httpsCallable(fns, name)(data).then((r) => r.data);
+
+const $app = document.getElementById('app');
+const S = { user: null, role: null, staff: null, unsubs: [], seenCritical: null, doctors: [] };
+
+// ---------- utils ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const HOSP = HOSPITAL_NAME ? esc(HOSPITAL_NAME) : '';
+document.title = `${APP_NAME} · ${HOSPITAL_NAME || 'หลังบ้าน'}`;
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const toDate = (ts) => (ts?.toDate ? ts.toDate() : ts instanceof Date ? ts : null);
+const fmtTime = (d) => (d ? d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '–');
+const fmtDate = (d) => (d ? d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }) : '–');
+const fmtDT = (d) => (d ? `${fmtDate(d)} ${fmtTime(d)}` : '–');
+const startOfDay = (d = new Date()) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+const fullName = (p) => `${p.firstName || ''} ${p.lastName || ''}`.trim() || '(ไม่มีชื่อ)';
+const isNurse = () => S.role === 'nurse' || S.role === 'admin';
+const ROLE_TEXT = { admin: 'ผู้ดูแลระบบ', nurse: 'พยาบาล', doctor: 'แพทย์' };
+const LEVEL_TEXT = { normal: 'ปกติ', warning: 'เฝ้าระวัง', critical: 'วิกฤต' };
+const PROGRAM_TEXT = { bp: 'ความดัน', dm: 'เบาหวาน', cgm: 'CGM', food: 'บันทึกอาหาร' };
+const slotLabel = (id) => GLUCOSE_SLOTS.find((s) => s.id === id)?.label || INSULIN_SLOTS.find((s) => s.id === id)?.label || 'ไม่ระบุ';
+const SOURCE_TEXT = { manual: 'คนไข้พิมพ์เอง', photo: 'คนไข้ถ่ายรูป', staff: 'เจ้าหน้าที่บันทึกแทน' };
+const METRIC_TEXT = { bp: 'ความดัน + ชีพจร', glucose: 'น้ำตาล', weight: 'น้ำหนัก', temp: 'อุณหภูมิ', spo2: 'ออกซิเจน', insulin: 'อินซูลิน' };
+const mealLabel = (id) => MEALS.find((m) => m.id === id)?.label || '';
+
+function toast(msg, ms = 2800) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms);
+}
+function errMsg(err) { return err?.message?.replace(/^.*?:\s*/, '') || 'เกิดข้อผิดพลาด'; }
+function clearSubs() { S.unsubs.forEach((u) => u()); S.unsubs = []; }
+
+let RX = []; // ยาอินซูลินของคนไข้ที่เปิดดูอยู่ (ใช้แสดงชื่อยา)
+function vitalText(v) {
+  const x = v.values || {};
+  const u = (t) => `<span class="muted small">${t}</span>`;
+  switch (v.type) {
+    case 'bp': return `<span class="val">${x.sys}/${x.dia}</span> ${u('mmHg')}${x.pulse ? ` · <span class="val">${x.pulse}</span> ${u('ครั้ง/นาที')}` : ''}`;
+    case 'glucose': return `<span class="val">${x.mgdl}</span> ${u(`mg/dL · ${esc(slotLabel(v.context))}`)}`;
+    case 'weight': return `<span class="val">${x.kg}</span> ${u(`kg${v.bmi ? ` · BMI ${v.bmi}` : ''}`)}`;
+    case 'waist': return `<span class="val">${x.cm}</span> ${u('cm · รอบเอว')}`;
+    case 'temp': return `<span class="val">${x.c}</span> ${u('°C')}`;
+    case 'spo2': return `<span class="val">${x.pct}</span> ${u('%')}${x.pulse ? ` · <span class="val">${x.pulse}</span> ${u('ครั้ง/นาที')}` : ''}`;
+    case 'insulin': {
+      const rx = RX.find((r) => r.id === x.drugId);
+      return x.missed ? `<span class="val">ไม่ได้ฉีด</span> ${u(`อินซูลิน · ${esc(slotLabel(v.context))}`)}`
+        : `<span class="val">${x.units}</span> ${u(`ยูนิต · ${esc(slotLabel(v.context))}${rx || x.drugId === 'other' ? ` · ${esc(insulinName(rx))}` : ''}`)}`;
+    }
+    default: return '';
+  }
+}
+
+// ---------- modal ----------
+function modal(title, body, buttons = [['ปิด', 'cancel']]) {
+  const dlg = $('#modal');
+  const form = $('#modalForm');
+  form.innerHTML = `<div class="m-head">${esc(title)}</div><div class="m-body">${body}</div>
+    <div class="m-foot">${buttons.map(([label, value, cls = '']) => `<button class="btn ${cls}" value="${value}">${esc(label)}</button>`).join('')}</div>`;
+  dlg.showModal();
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve({ action: dlg.returnValue, form }), { once: true });
+  });
+}
+
+// ---------- icons ----------
+const ic = (paths, c = 'currentColor') => `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+const ICON = {
+  logo: '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg>',
+  dash: ic('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
+  reg: ic('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>'),
+  people: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>'),
+  staff: ic('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
+  cal: ic('<rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="M8 14h2M14 14h2M8 17h2"/>'),
+};
+
+// ============================================================
+// Auth
+// ============================================================
+onAuthStateChanged(auth, async (user) => {
+  clearSubs();
+  S.user = user;
+  if (!user) return viewLogin();
+  const tok = await user.getIdTokenResult(true);
+  S.role = tok.claims.role || null;
+  if (!['admin', 'nurse', 'doctor'].includes(S.role)) return viewNoRole();
+  const sd = await getDoc(doc(db, 'staff', user.uid));
+  S.staff = sd.exists() ? sd.data() : { name: user.email };
+  await loadDoctors();
+  route();
+});
+
+function viewLogin() {
+  $app.innerHTML = `<div class="center"><form class="login" id="login">
+    <div class="brand"><span class="logo">${ICON.logo}</span><span>${APP_NAME}<small>${HOSP || 'หลังบ้าน · Telemedicine'}</small></span></div>
+    <label class="field">อีเมล<input name="email" type="email" autocomplete="username" required></label>
+    <label class="field">รหัสผ่าน<input name="password" type="password" autocomplete="current-password" required></label>
+    <p class="err" id="err" hidden></p>
+    <button class="btn btn-primary" type="submit">เข้าสู่ระบบ</button>
+    <button class="btn" type="button" id="forgot">ลืมรหัสผ่าน</button></form></div>`;
+  $('#login').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const btn = f.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = 'กำลังเข้าสู่ระบบ…';
+    try { await signInWithEmailAndPassword(auth, f.email.value.trim(), f.password.value); }
+    catch (err) { $('#err').textContent = errMsg(err); $('#err').hidden = false; btn.disabled = false; btn.textContent = 'เข้าสู่ระบบ'; }
+  });
+  $('#forgot').addEventListener('click', () => {
+    void sendPasswordResetEmail;
+    toast('ติดต่อผู้ดูแลระบบเพื่อตั้งรหัสผ่านใหม่', 4000);
+  });
+}
+
+function viewNoRole() {
+  $app.innerHTML = `<div class="center"><div class="login">
+    <div class="brand"><span class="logo">${ICON.logo}</span><span>${APP_NAME}<small>${HOSP}</small></span></div>
+    <p>บัญชี <b>${esc(S.user.email)}</b> ยังไม่ได้รับสิทธิ์ใช้งาน กรุณาติดต่อผู้ดูแลระบบ</p>
+    <p class="muted small">ถ้าเป็นการติดตั้งระบบครั้งแรกและยังไม่มีผู้ดูแลระบบ กดปุ่มด้านล่างเพื่อตั้งบัญชีนี้เป็นผู้ดูแลระบบคนแรก</p>
+    <label class="field">ชื่อที่แสดง<input id="bname" value="${esc(S.user.email)}"></label>
+    <button class="btn btn-primary" id="boot">ตั้งเป็นผู้ดูแลระบบคนแรก</button>
+    <button class="btn" id="out">ออกจากระบบ</button></div></div>`;
+  $('#out').addEventListener('click', () => signOut(auth));
+  $('#boot').addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      await call('bootstrapAdmin', { name: $('#bname').value });
+      await S.user.getIdToken(true);
+      location.reload();
+    } catch (err) { toast(errMsg(err)); e.currentTarget.disabled = false; }
+  });
+}
+
+// ============================================================
+// Shell + router
+// ============================================================
+function shell(active, inner) {
+  const items = isNurse()
+    ? [['dashboard', 'ภาพรวม', ICON.dash], ['registrations', 'คำขอลงทะเบียน', ICON.reg], ['patients', 'คนไข้', ICON.people], ['appointments', 'นัดหมาย', ICON.cal]]
+    : [['patients', 'คนไข้ของฉัน', ICON.people], ['appointments', 'นัดหมาย', ICON.cal]];
+  if (S.role === 'admin') items.push(['staff', 'ผู้ใช้งานระบบ', ICON.staff]);
+  $app.innerHTML = `<div class="shell">
+    <aside class="side">
+      <div class="brand"><span class="logo">${ICON.logo}</span><span>${APP_NAME}<small>${HOSP || 'Telemedicine'}</small></span></div>
+      <nav aria-label="เมนูหลังบ้าน">${items.map(([id, label, icon]) =>
+        `<a href="#/${id}" ${active === id ? 'aria-current="page"' : ''}>${icon}${label}${id === 'registrations' ? '<span class="badge" id="regBadge" hidden></span>' : ''}</a>`).join('')}</nav>
+      <div class="me"><span class="name">${esc(S.staff?.name)}</span><span class="role">${ROLE_TEXT[S.role]}${S.staff?.lineUserId ? ' · ผูก LINE แล้ว' : ''}</span>
+        <button class="btn btn-sm" id="linkLine">${S.staff?.lineUserId ? 'ผูก LINE ใหม่' : 'ผูก LINE รับแจ้งเตือน'}</button>
+        <button class="btn btn-sm" id="logout">ออกจากระบบ</button></div>
+    </aside>
+    <main class="main" id="main">${inner}</main></div>`;
+  $('#logout').addEventListener('click', () => signOut(auth));
+  $('#linkLine').addEventListener('click', linkMyLine);
+  if (isNurse()) {
+    getCountFromServer(query(collection(db, 'registrations'), where('status', '==', 'pending')))
+      .then((c) => { const n = c.data().count; const b = $('#regBadge'); if (b && n) { b.textContent = n; b.hidden = false; } })
+      .catch(() => {});
+  }
+}
+
+function route() {
+  clearSubs();
+  if (!S.user || !S.role) return;
+  const [, page, id] = (location.hash || '').split('/');
+  const def = isNurse() ? 'dashboard' : 'patients';
+  switch (page) {
+    case 'dashboard': return isNurse() ? viewDashboard() : viewPatients();
+    case 'registrations': return isNurse() ? viewRegistrations() : viewPatients();
+    case 'patients': return viewPatients();
+    case 'patient': return viewPatient(id);
+    case 'appointments': return viewAppointments();
+    case 'staff': return S.role === 'admin' ? viewStaff() : viewPatients();
+    default: location.hash = `#/${def}`;
+  }
+}
+window.addEventListener('hashchange', route);
+
+async function linkMyLine() {
+  try {
+    const { code, url } = await call('createStaffLinkCode', {});
+    let qrSvg = '';
+    if (window.qrcode) {
+      const qr = window.qrcode(0, 'M'); qr.addData(url); qr.make();
+      qrSvg = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+    }
+    await modal('ผูก LINE เพื่อรับแจ้งเตือนค่าวิกฤต', `
+      <p>สแกน QR ด้วยกล้องหรือแอป LINE บนมือถือของคุณ (ใช้ได้ 10 นาที)</p>
+      ${qrSvg ? `<div class="qr">${qrSvg}</div>` : ''}
+      <p class="small muted">หรือเปิดลิงก์นี้ใน LINE: <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></p>
+      <p class="small muted">รหัส ${esc(code)} · หลังผูกสำเร็จ กดรีเฟรชหน้านี้</p>`);
+  } catch (err) { toast(errMsg(err)); }
+}
+
+// ---------- shared data ----------
+async function loadDoctors() {
+  if (!isNurse()) return;
+  const ds = await getDocs(query(collection(db, 'staff'), where('role', '==', 'doctor'), where('active', '==', true)));
+  S.doctors = ds.docs.map((d) => ({ uid: d.id, ...d.data() }));
+}
+
+async function loadPatients() {
+  const q = isNurse()
+    ? query(collection(db, 'patients'))
+    : query(collection(db, 'patients'), where('careTeam', 'array-contains', S.user.uid));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => fullName(a).localeCompare(fullName(b), 'th'));
+}
+
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.08;
+    o.connect(g); g.connect(ctx.destination); o.start();
+    setTimeout(() => { o.stop(); ctx.close(); }, 350);
+  } catch { /* เบราว์เซอร์อาจบล็อกเสียงจนกว่าจะคลิกหน้าเว็บ */ }
+}
+
+// ============================================================
+// ภาพรวม (พยาบาล / Admin)
+// ============================================================
+async function viewDashboard() {
+  const today = startOfDay();
+  shell('dashboard', `
+    <div class="page-head"><div><h1>ภาพรวมวันนี้</h1><span class="sub">${esc(today.toLocaleDateString('th-TH', { dateStyle: 'full' }))}</span></div></div>
+    <section class="tiles" id="kpi">
+      <div class="tile t-blue"><span class="label">คนไข้ที่ติดตาม</span><span class="num" id="k1">–</span></div>
+      <div class="tile t-green"><span class="label">บันทึกวันนี้</span><span class="num" id="k2">–</span></div>
+      <div class="tile t-red"><span class="label">รอรับทราบ</span><span class="num" id="k3">–</span></div>
+      <div class="tile t-orange"><span class="label">เฝ้าระวังวันนี้</span><span class="num" id="k4">–</span></div>
+      <div class="tile t-slate"><span class="label">ขาดบันทึก &gt; 3 วัน</span><span class="num" id="k5">–</span></div>
+      <div class="tile t-blue"><span class="label">คำขอลงทะเบียน</span><span class="num" id="k6">–</span></div>
+    </section>
+    <section class="panel"><div class="panel-head"><h2>นัดวันนี้</h2><span class="muted small" id="apToday"></span><a href="#/appointments" class="small">ดูนัดทั้งหมด</a></div>
+      <div class="table-wrap"><table><thead><tr><th>เวลา</th><th>คนไข้</th><th>ประเภท</th><th>แพทย์</th><th>สถานะ</th><th></th></tr></thead><tbody id="apDash"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>
+    <section class="panel"><div class="panel-head"><h2>รอรับทราบ · ค่าวิกฤต และอินซูลินไม่ตรงที่สั่ง</h2><span class="muted small">อัปเดตอัตโนมัติ</span></div>
+      <div class="table-wrap"><table><thead><tr><th>สถานะ</th><th>คนไข้</th><th>ค่าที่บันทึก</th><th>เวลา</th><th></th></tr></thead><tbody id="critBody"><tr><td colspan="5" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>
+    <div class="row">
+      <section class="panel grow"><div class="panel-head"><h2>เฝ้าระวังวันนี้</h2></div>
+        <div class="table-wrap"><table><thead><tr><th>คนไข้</th><th>ค่าที่บันทึก</th><th>เวลา</th></tr></thead><tbody id="warnBody"><tr><td colspan="3" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>
+      <section class="panel aside"><div class="panel-head"><h2>ขาดบันทึกเกิน 3 วัน</h2></div><div class="panel-body" id="missing"><span class="muted">กำลังโหลด…</span></div></section>
+    </div>`);
+
+  const patients = await loadPatients();
+  const byId = new Map(patients.map((p) => [p.id, p]));
+  const active = patients.filter((p) => p.status === 'active');
+  $('#k1').innerHTML = `${active.length} <small>คน</small>`;
+  const cutoff = Date.now() - 3 * 24 * 3600 * 1000;
+  const missing = active.filter((p) => (toDate(p.lastVitalAt)?.getTime() || 0) < cutoff);
+  $('#k5').innerHTML = `${missing.length} <small>คน</small>`;
+  $('#missing').innerHTML = missing.length ? missing.slice(0, 20).map((p) =>
+    `<a href="#/patient/${p.id}" style="text-decoration:none;color:inherit;display:flex;justify-content:space-between;gap:8px">
+      <span>${esc(fullName(p))} <span class="muted small">HN ${esc(p.hn)}</span></span><span class="muted small">${p.lastVitalAt ? fmtDate(toDate(p.lastVitalAt)) : 'ยังไม่เคยบันทึก'}</span></a>`).join('')
+    : '<span class="muted">ไม่มี</span>';
+
+  const tsToday = Timestamp.fromDate(today);
+  const drawTodayAppts = async () => {
+    try {
+      const list = await loadAppointments(today, new Date(today.getTime() + 86400000));
+      const overdue = (await loadAppointments(new Date(today.getTime() - 60 * 86400000), today)).filter(isOverdue).length;
+      const done = list.filter((a) => a.status === 'attended').length;
+      if (!$('#apDash')) return; // ผู้ใช้เปลี่ยนหน้าไปแล้ว
+      $('#apToday').innerHTML = `${list.filter((a) => a.status !== 'cancelled' && a.status !== 'rescheduled').length} นัด · มาแล้ว ${done}${overdue ? ` · <a href="#/appointments" id="goOverdue">นัดก่อนหน้ายังไม่บันทึกผล ${overdue} นัด</a>` : ''}`;
+      $('#goOverdue')?.addEventListener('click', () => { AF.range = 'overdue'; AF.status = 'all'; });
+      $('#apDash').innerHTML = list.map((a) => `<tr><td><b>${fmtTime(toDate(a.startAt))}</b></td><td>${nameCell(a.patientId)}</td><td>${esc(APPT_TYPES[a.type] || '')}</td><td>${esc(a.doctorName || '–')}</td>
+        <td>${apptStatusTag(a)}</td><td style="text-align:right">${apptActions(a)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">วันนี้ไม่มีนัด</td></tr>';
+      bindApptActions(list, drawTodayAppts, $('#apDash'));
+    } catch (err) { console.error(err); }
+  };
+  getCountFromServer(query(collection(db, 'vitals'), where('takenAt', '>=', tsToday)))
+    .then((c) => { $('#k2').innerHTML = `${c.data().count} <small>ครั้ง</small>`; }).catch(() => {});
+  getCountFromServer(query(collection(db, 'registrations'), where('status', '==', 'pending')))
+    .then((c) => { $('#k6').innerHTML = `${c.data().count} <small>คำขอ</small>`; }).catch(() => {});
+
+  const nameCell = (pid) => {
+    const p = byId.get(pid);
+    return p ? `<a href="#/patient/${pid}" style="text-decoration:none;color:inherit"><div style="font-weight:600">${esc(fullName(p))}</div><div class="muted small">HN ${esc(p.hn)}</div></a>` : '<span class="muted">–</span>';
+  };
+
+  drawTodayAppts();
+
+  S.unsubs.push(onSnapshot(
+    query(collection(db, 'vitals'), where('needsAck', '==', true), orderBy('takenAt', 'desc'), limit(50)),
+    (snap) => {
+      const ids = snap.docs.map((d) => d.id);
+      if (S.seenCritical && ids.some((id) => !S.seenCritical.has(id))) { beep(); toast('มีรายการใหม่รอรับทราบ'); }
+      S.seenCritical = new Set(ids);
+      $('#k3').innerHTML = `${snap.size} <small>รายการ</small>`;
+      $('#critBody').innerHTML = snap.docs.map((d) => {
+        const v = d.data();
+        return `<tr><td><span class="tag ${v.level}">${v.type === 'insulin' ? 'อินซูลิน' : LEVEL_TEXT[v.level]}</span></td><td>${nameCell(v.patientId)}</td><td>${vitalText(v)}<div class="small" style="color:#C03A3A">${esc((v.reasons || []).join(' · '))}</div></td>
+          <td class="muted">${fmtDT(toDate(v.takenAt))}</td><td style="text-align:right"><button class="btn btn-primary btn-sm" data-ack="${d.id}">รับทราบ</button></td></tr>`;
+      }).join('') || '<tr><td colspan="5" class="empty">ไม่มีรายการรอรับทราบ</td></tr>';
+      $$('[data-ack]').forEach((b) => b.addEventListener('click', () => ackVital(b.dataset.ack)));
+    },
+    (err) => { console.error(err); $('#critBody').innerHTML = '<tr><td colspan="5" class="empty">โหลดไม่สำเร็จ</td></tr>'; },
+  ));
+
+  S.unsubs.push(onSnapshot(
+    query(collection(db, 'vitals'), where('level', '==', 'warning'), where('takenAt', '>=', tsToday), orderBy('takenAt', 'desc'), limit(50)),
+    (snap) => {
+      $('#k4').innerHTML = `${snap.size} <small>รายการ</small>`;
+      $('#warnBody').innerHTML = snap.docs.map((d) => {
+        const v = d.data();
+        return `<tr><td>${nameCell(v.patientId)}</td><td>${vitalText(v)}</td><td class="muted">${fmtTime(toDate(v.takenAt))}</td></tr>`;
+      }).join('') || '<tr><td colspan="3" class="empty">ไม่มี</td></tr>';
+    },
+    (err) => console.error(err),
+  ));
+}
+
+async function ackVital(vid) {
+  const { action, form } = await modal('รับทราบและบันทึกการติดตาม', `
+    <label class="field">บันทึกการติดตาม (เช่น โทรสอบถามอาการแล้ว)<textarea name="note" maxlength="500"></textarea></label>`,
+  [['ยกเลิก', 'cancel'], ['รับทราบ', 'ok', 'btn-primary']]);
+  if (action !== 'ok') return;
+  try {
+    await updateDoc(doc(db, 'vitals', vid), {
+      needsAck: false, ackBy: S.user.uid, ackAt: serverTimestamp(), ackNote: form.note.value.trim().slice(0, 500),
+    });
+    toast('บันทึกการรับทราบแล้ว');
+  } catch (err) { console.error(err); toast('บันทึกไม่สำเร็จ'); }
+}
+
+// ============================================================
+// คำขอลงทะเบียน
+// ============================================================
+async function viewRegistrations() {
+  shell('registrations', `
+    <div class="page-head"><div><h1>คำขอลงทะเบียน</h1><span class="sub">ตรวจข้อมูลกับระบบโรงพยาบาลก่อนอนุมัติ</span></div></div>
+    <section class="panel"><div class="table-wrap"><table><thead><tr><th>ส่งเมื่อ</th><th>ชื่อ-นามสกุล</th><th>HN</th><th>วันเกิด</th><th>โทร</th><th>ชื่อ LINE</th><th></th></tr></thead>
+    <tbody id="regBody"><tr><td colspan="7" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
+  const snap = await getDocs(query(collection(db, 'registrations'), where('status', '==', 'pending')));
+  const regs = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (toDate(a.createdAt)?.getTime() || 0) - (toDate(b.createdAt)?.getTime() || 0));
+  $('#regBody').innerHTML = regs.map((r) => `<tr>
+    <td class="muted">${fmtDT(toDate(r.createdAt))}</td><td style="font-weight:600">${esc(r.firstName)} ${esc(r.lastName)}</td>
+    <td>${esc(r.hn)}</td><td>${esc(r.birthDate)}</td><td>${esc(r.phone)}</td><td class="muted">${esc(r.displayName)}</td>
+    <td style="text-align:right;white-space:nowrap"><button class="btn btn-sm btn-danger" data-reject="${esc(r.id)}">ปฏิเสธ</button>
+      <button class="btn btn-sm btn-primary" data-approve="${esc(r.id)}">อนุมัติ</button></td></tr>`).join('')
+    || '<tr><td colspan="7" class="empty">ไม่มีคำขอรออนุมัติ</td></tr>';
+  const byId = new Map(regs.map((r) => [r.id, r]));
+  $$('[data-approve]').forEach((b) => b.addEventListener('click', () => approveDialog(byId.get(b.dataset.approve))));
+  $$('[data-reject]').forEach((b) => b.addEventListener('click', () => rejectDialog(byId.get(b.dataset.reject))));
+}
+
+async function approveDialog(r) {
+  await loadDoctors();
+  const ex = await getDocs(query(collection(db, 'patients'), where('hn', '==', r.hn), limit(1)));
+  const existing = ex.empty ? null : { id: ex.docs[0].id, ...ex.docs[0].data() };
+  const linked = existing?.lineUserId && existing.status === 'active';
+  const docChecks = S.doctors.map((d) => `<label><input type="checkbox" name="doc" value="${esc(d.uid)}">${esc(d.name)}</label>`).join('') || '<span class="muted small">ยังไม่มีบัญชีแพทย์ในระบบ</span>';
+  const { action, form } = await modal(`อนุมัติ ${r.firstName} ${r.lastName}`, `
+    ${existing ? `<div class="tag ${linked ? 'warning' : 'blue'}" style="align-self:flex-start">พบคนไข้ HN ${esc(r.hn)} ในระบบแล้ว: ${esc(fullName(existing))}${linked ? ' (ผูก LINE อื่นอยู่)' : ''}</div>
+      <label class="checks"><label><input type="checkbox" name="useExisting" checked ${linked ? 'disabled' : ''}>ผูกกับคนไข้เดิม</label></label>` : ''}
+    <div class="field">ค่าที่ให้คนไข้บันทึก<div class="checks">${METRICS.map((k) => `<label><input type="checkbox" name="metric" value="${k}" ${['bp', 'weight'].includes(k) ? 'checked' : ''}>${METRIC_TEXT[k]}</label>`).join('')}</div></div>
+    <div class="field">โปรแกรม<div class="checks">${Object.entries(PROGRAM_TEXT).map(([k, l]) => `<label><input type="checkbox" name="prog" value="${k}" ${k === 'bp' ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <label class="field">ส่วนสูง (cm) ใช้คำนวณ BMI<input name="height" inputmode="numeric" maxlength="3"></label>
+    <p class="muted small">ยาอินซูลินที่แพทย์สั่ง ใส่ได้ในหน้าคนไข้ → แก้ไขข้อมูล</p>
+    <div class="field">แพทย์ผู้ดูแล<div class="checks">${docChecks}</div></div>
+    <p class="muted small">เมื่ออนุมัติ คนไข้จะได้รับข้อความแจ้งใน LINE</p>`,
+  [['ยกเลิก', 'cancel'], ['อนุมัติ', 'ok', 'btn-primary']]);
+  if (action !== 'ok') return;
+  const programs = $$('input[name="prog"]:checked', form).map((x) => x.value);
+  const metrics = $$('input[name="metric"]:checked', form).map((x) => x.value);
+  const careTeam = $$('input[name="doc"]:checked', form).map((x) => x.value);
+  const useExisting = existing && !linked && form.useExisting?.checked;
+  try {
+    await call('approveRegistration', {
+      regUid: r.id, programs, metrics, careTeam,
+      patientId: useExisting ? existing.id : '',
+      patient: useExisting ? null : { hn: r.hn, firstName: r.firstName, lastName: r.lastName, phone: r.phone, birthDate: r.birthDate, heightCm: Number(form.height.value) || null },
+    });
+    toast('อนุมัติแล้ว');
+    viewRegistrations();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+async function rejectDialog(r) {
+  const { action, form } = await modal(`ปฏิเสธคำขอของ ${r.firstName} ${r.lastName}`,
+    '<label class="field">เหตุผล (ไม่แสดงให้คนไข้เห็น)<textarea name="reason" maxlength="300"></textarea></label>',
+    [['ยกเลิก', 'cancel'], ['ปฏิเสธ', 'ok', 'btn-danger']]);
+  if (action !== 'ok') return;
+  try { await call('rejectRegistration', { regUid: r.id, reason: form.reason.value }); toast('ปฏิเสธแล้ว'); viewRegistrations(); }
+  catch (err) { toast(errMsg(err)); }
+}
+
+// ============================================================
+// นัดหมาย — ใครมีนัดวันไหน มาตามนัดหรือไม่
+// ============================================================
+const APPT_TYPES = { doctor: 'พบแพทย์ที่โรงพยาบาล', tele: 'พบแพทย์ออนไลน์', cgm: 'ติดตามผล CGM', lab: 'ตรวจแล็บ / เจาะเลือด', nurse: 'พยาบาลโทรติดตาม', other: 'อื่นๆ' };
+const APPT_STATUS = { scheduled: 'รอวันนัด', attended: 'มาตามนัด', no_show: 'ไม่มาตามนัด', cancelled: 'ยกเลิก', rescheduled: 'เลื่อนนัด' };
+const APPT_TAG = { scheduled: 'blue', attended: 'normal', no_show: 'critical', cancelled: 'info', rescheduled: 'warning' };
+const localInput = (d = new Date()) => { const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
+const dateInput = (d) => localInput(d).slice(0, 10);
+/** นัดที่เลยวันแล้วแต่ยังไม่บันทึกผล */
+const isOverdue = (a) => a.status === 'scheduled' && toDate(a.startAt).getTime() < startOfDay().getTime();
+function remindText(a) {
+  if (a.remind === false) return '<div class="muted small">ไม่ส่ง LINE เตือน</div>';
+  if (a.reminderSentAt) return `<div class="small" style="color:var(--green)">เตือนทาง LINE แล้ว ${esc(fmtDT(toDate(a.reminderSentAt)))}</div>`;
+  if (a.reminderError) return `<div class="small" style="color:var(--orange)">${esc(a.reminderError)}</div>`;
+  return '';
+}
+function apptStatusTag(a) {
+  if (isOverdue(a)) return '<span class="tag warning">ยังไม่บันทึกผล</span>';
+  return `<span class="tag ${APPT_TAG[a.status] || 'info'}">${esc(APPT_STATUS[a.status] || a.status)}</span>`;
+}
+
+async function loadAppointments(from, to, patientId) {
+  const cs = [where('startAt', '>=', Timestamp.fromDate(from)), where('startAt', '<', Timestamp.fromDate(to))];
+  if (patientId) cs.unshift(where('patientId', '==', patientId));
+  const snap = await getDocs(query(collection(db, 'appointments'), ...cs, orderBy('startAt', 'asc'), limit(2000)));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+/** เพิ่มนัด / แก้นัด / เลื่อนนัด */
+async function apptDialog({ patient = null, appt = null, reschedule = false, patients = null } = {}) {
+  if (isNurse()) await loadDoctors();
+  const doctors = isNurse() ? S.doctors : [{ uid: S.user.uid, name: S.staff?.name || 'ฉัน' }];
+  const base = appt || {};
+  const when = base.startAt && !reschedule ? toDate(base.startAt) : (() => { const d = new Date(Date.now() + 7 * 86400000); d.setHours(9, 0, 0, 0); return d; })();
+  let plist = patients;
+  if (!patient && !appt && !plist) plist = await loadPatients();
+  const title = reschedule ? 'เลื่อนนัด' : appt ? 'แก้ไขนัด' : 'เพิ่มนัด';
+  const who = patient || (appt && { id: appt.patientId, ...(appt._p || {}) });
+  const { action, form } = await modal(title + (who ? ` · ${fullName(who)}` : ''), `
+    ${who ? '' : `<label class="field">คนไข้ (พิมพ์ชื่อหรือ HN แล้วเลือก)<input name="pick" list="pList" autocomplete="off" required>
+      <datalist id="pList">${plist.map((p) => `<option value="${esc(`${p.hn} · ${fullName(p)}`)}"></option>`).join('')}</datalist></label>`}
+    ${reschedule ? `<p class="small">นัดเดิม: <b>${esc(fmtDT(toDate(appt.startAt)))}</b> · ${esc(APPT_TYPES[appt.type] || '')}</p>` : ''}
+    <div class="grid2"><label class="field">วันเวลานัด<input name="when" type="datetime-local" value="${localInput(when)}" required></label>
+      <label class="field">ประเภท<select name="type">${Object.entries(APPT_TYPES).map(([k, l]) => `<option value="${k}" ${base.type === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
+    <label class="field">แพทย์<select name="doctor"><option value="">ไม่ระบุ</option>${doctors.map((d) => `<option value="${esc(d.uid)}" ${(base.doctorId || (!isNurse() ? S.user.uid : '')) === d.uid ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+    <label class="field">หมายเหตุ (ไม่บังคับ)<input name="note" maxlength="300" value="${esc(reschedule ? '' : base.note || '')}" placeholder="${reschedule ? 'เหตุผลที่เลื่อน เช่น คนไข้ติดธุระ' : 'เช่น งดน้ำงดอาหารก่อนเจาะเลือด'}"></label>
+    <label class="checks"><label><input type="checkbox" name="remind" ${base.remind === false ? '' : 'checked'}>ส่ง LINE แจ้งเตือนคนไข้ 1 วันก่อนนัด</label></label>`,
+  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+  if (action !== 'ok') return false;
+  let pid = who?.id;
+  if (!pid) {
+    const hn = String(form.pick.value).split(' · ')[0].trim();
+    const found = plist.find((p) => String(p.hn) === hn);
+    if (!found) { toast('กรุณาเลือกคนไข้จากรายการ'); return false; }
+    pid = found.id;
+  }
+  const startAt = new Date(form.when.value);
+  if (Number.isNaN(startAt.getTime())) { toast('กรุณาใส่วันเวลานัด'); return false; }
+  const data = { startAt: Timestamp.fromDate(startAt), type: form.type.value, doctorId: form.doctor.value || '', note: form.note.value.trim(), remind: form.remind.checked };
+  try {
+    if (reschedule) {
+      // หมายเหตุในหน้าเลื่อนนัด = เหตุผลที่เลื่อน (เก็บที่นัดเดิม) ส่วนนัดใหม่ใช้หมายเหตุเดิมของนัด
+      const reason = data.note;
+      const ref = await addDoc(collection(db, 'appointments'), { patientId: pid, ...data, note: appt.note || '', status: 'scheduled', rescheduledFrom: appt.id, createdAt: serverTimestamp() });
+      await updateDoc(doc(db, 'appointments', appt.id), { status: 'rescheduled', rescheduledTo: ref.id, statusNote: `เลื่อนเป็น ${fmtDT(startAt)}${reason ? ` · ${reason}` : ''}` });
+      toast('เลื่อนนัดแล้ว');
+    } else if (appt) {
+      await updateDoc(doc(db, 'appointments', appt.id), data);
+      toast('แก้ไขนัดแล้ว');
+    } else {
+      await addDoc(collection(db, 'appointments'), { patientId: pid, ...data, status: 'scheduled', createdAt: serverTimestamp() });
+      toast('เพิ่มนัดแล้ว');
+    }
+    return true;
+  } catch (err) { toast(errMsg(err)); return false; }
+}
+
+/** บันทึกผล: มา / ไม่มา / ยกเลิก */
+async function markAppt(a, status) {
+  let statusNote = '';
+  if (status !== 'attended') {
+    const { action, form } = await modal(`${APPT_STATUS[status]} · ${fmtDT(toDate(a.startAt))}`,
+      `<label class="field">${status === 'no_show' ? 'บันทึกการติดตาม (เช่น โทรแล้ว ไม่รับสาย / นัดใหม่แล้ว)' : 'เหตุผล'}<input name="note" maxlength="300"></label>`,
+      [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', status === 'no_show' ? 'btn-danger' : 'btn-primary']]);
+    if (action !== 'ok') return false;
+    statusNote = form.note.value.trim();
+  }
+  try {
+    await updateDoc(doc(db, 'appointments', a.id), { status, ...(statusNote ? { statusNote } : {}) });
+    toast(`บันทึก "${APPT_STATUS[status]}" แล้ว`);
+    return true;
+  } catch (err) { toast(errMsg(err)); return false; }
+}
+
+/** ปุ่มจัดการของนัด 1 รายการ */
+function apptActions(a) {
+  if (a.status === 'scheduled') {
+    const due = toDate(a.startAt).getTime() < Date.now() + 12 * 3600 * 1000; // ถึงวันนัดแล้ว
+    return `<div class="appt-actions">
+      ${due ? `<button class="btn btn-sm btn-ok" data-mark="attended" data-a="${a.id}">มา</button><button class="btn btn-sm btn-danger" data-mark="no_show" data-a="${a.id}">ไม่มา</button>` : ''}
+      <button class="btn btn-sm" data-resched="${a.id}">เลื่อน</button><button class="btn btn-sm" data-edit-a="${a.id}">แก้ไข</button>
+      <button class="btn btn-sm btn-link" data-mark="cancelled" data-a="${a.id}">ยกเลิก</button></div>`;
+  }
+  return `<div class="appt-actions"><button class="btn btn-sm btn-link" data-undo="${a.id}">แก้ผล</button></div>`;
+}
+
+function bindApptActions(list, reload, root = document) {
+  const byId = new Map(list.map((a) => [a.id, a]));
+  $$('[data-mark]', root).forEach((b) => b.addEventListener('click', async (e) => { e.stopPropagation(); if (await markAppt(byId.get(b.dataset.a), b.dataset.mark)) reload(); }));
+  $$('[data-resched]', root).forEach((b) => b.addEventListener('click', async (e) => { e.stopPropagation(); if (await apptDialog({ appt: byId.get(b.dataset.resched), reschedule: true })) reload(); }));
+  $$('[data-edit-a]', root).forEach((b) => b.addEventListener('click', async (e) => { e.stopPropagation(); if (await apptDialog({ appt: byId.get(b.dataset.editA) })) reload(); }));
+  $$('[data-undo]', root).forEach((b) => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const a = byId.get(b.dataset.undo);
+    const { action, form } = await modal(`แก้ผลนัด · ${fmtDT(toDate(a.startAt))}`, `<label class="field">สถานะ<select name="st">${['attended', 'no_show', 'cancelled', 'scheduled'].map((k) => `<option value="${k}" ${a.status === k ? 'selected' : ''}>${APPT_STATUS[k]}</option>`).join('')}</select></label>
+      <label class="field">หมายเหตุ<input name="note" maxlength="300" value="${esc(a.statusNote || '')}"></label>`, [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+    if (action !== 'ok') return;
+    try { await updateDoc(doc(db, 'appointments', a.id), { status: form.st.value, statusNote: form.note.value.trim() }); toast('แก้ผลแล้ว'); reload(); } catch (err) { toast(errMsg(err)); }
+  }));
+}
+
+// ---------- หน้านัดหมาย ----------
+const APPT_RANGES = {
+  today: ['วันนี้', () => [startOfDay(), 1]],
+  tomorrow: ['พรุ่งนี้', () => [new Date(startOfDay().getTime() + 86400000), 1]],
+  week: ['7 วันข้างหน้า', () => [startOfDay(), 7]],
+  month: ['เดือนนี้', () => { const d = startOfDay(); d.setDate(1); const e = new Date(d); e.setMonth(e.getMonth() + 1); return [d, Math.round((e - d) / 86400000)]; }],
+  lastmonth: ['เดือนที่แล้ว', () => { const e = startOfDay(); e.setDate(1); const d = new Date(e); d.setMonth(d.getMonth() - 1); return [d, Math.round((e - d) / 86400000)]; }],
+  overdue: ['ยังไม่บันทึกผล', () => [new Date(startOfDay().getTime() - 60 * 86400000), 60]],
+};
+const AF = { range: 'today', status: 'all', doctor: 'all', from: null, to: null };
+
+async function viewAppointments() {
+  shell('appointments', `
+    <div class="page-head"><div><h1>นัดหมาย</h1><span class="sub" id="apSub"></span></div>
+      <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">${isNurse() ? '<button class="btn" id="apRemind">ส่ง LINE เตือนนัดพรุ่งนี้</button>' : ''}<button class="btn" id="apCsv">ส่งออก Excel</button><button class="btn" id="apPrint">พิมพ์</button><button class="btn btn-primary" id="apAdd">+ เพิ่มนัด</button></div></div>
+    <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${Object.entries(APPT_RANGES).map(([k, [l]]) => `<button data-range="${k}" aria-pressed="${AF.range === k}">${l}</button>`).join('')}
+      <button data-range="custom" aria-pressed="${AF.range === 'custom'}">เลือกวันที่</button></div>
+    <div class="filters no-print">
+      <label class="field inline" id="customBox" ${AF.range === 'custom' ? '' : 'hidden'}>ตั้งแต่ <input type="date" id="apFrom" value="${dateInput(AF.from || startOfDay())}"> ถึง <input type="date" id="apTo" value="${dateInput(AF.to || startOfDay())}"></label>
+      <label class="field inline">สถานะ <select id="apStatus"><option value="all">ทั้งหมด</option>${Object.entries(APPT_STATUS).map(([k, l]) => `<option value="${k}" ${AF.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${isNurse() ? `<label class="field inline">แพทย์ <select id="apDoc"><option value="all">ทุกคน</option>${S.doctors.map((d) => `<option value="${esc(d.uid)}" ${AF.doctor === d.uid ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}<option value="none" ${AF.doctor === 'none' ? 'selected' : ''}>ไม่ระบุแพทย์</option></select></label>` : ''}
+    </div>
+    <section class="tiles" id="apKpi"></section>
+    <section class="panel"><div class="table-wrap"><table><thead><tr><th>วันเวลา</th><th>คนไข้</th><th>ประเภท</th><th>แพทย์</th><th>สถานะ</th><th class="no-print"></th></tr></thead>
+      <tbody id="apBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
+
+  const patients = await loadPatients().catch(() => []);
+  const pById = new Map(patients.map((p) => [p.id, p]));
+  let shown = [];
+
+  const draw = async () => {
+    let from; let days;
+    if (AF.range === 'custom') {
+      from = startOfDay(new Date($('#apFrom').value || Date.now()));
+      const to = startOfDay(new Date($('#apTo').value || Date.now()));
+      days = Math.max(1, Math.round((to - from) / 86400000) + 1);
+      AF.from = from; AF.to = to;
+    } else [from, days] = APPT_RANGES[AF.range][1]();
+    const to = new Date(from.getTime() + days * 86400000);
+    $('#apBody').innerHTML = '<tr><td colspan="6" class="empty">กำลังโหลด…</td></tr>';
+    let list;
+    try { list = await loadAppointments(from, to); } catch (err) { console.error(err); $('#apBody').innerHTML = '<tr><td colspan="6" class="empty">โหลดไม่สำเร็จ</td></tr>'; return; }
+    if (AF.range === 'overdue') list = list.filter(isOverdue);
+    if (AF.doctor !== 'all') list = list.filter((a) => (AF.doctor === 'none' ? !a.doctorId : a.doctorId === AF.doctor));
+    const all = list;
+    if (AF.status !== 'all') list = list.filter((a) => a.status === AF.status);
+    shown = list;
+
+    // สถิติของช่วงที่เลือก (ไม่นับนัดที่ยกเลิก/เลื่อน)
+    const counted = all.filter((a) => a.status !== 'cancelled' && a.status !== 'rescheduled');
+    const att = counted.filter((a) => a.status === 'attended').length;
+    const ns = counted.filter((a) => a.status === 'no_show').length;
+    const pending = counted.filter(isOverdue).length;
+    const upcoming = counted.filter((a) => a.status === 'scheduled' && !isOverdue(a)).length;
+    const rate = att + ns ? Math.round((att / (att + ns)) * 100) : null;
+    $('#apSub').textContent = AF.range === 'overdue' ? 'นัดที่เลยวันแล้ว แต่ยังไม่ได้บันทึกว่ามาหรือไม่ (60 วันล่าสุด)'
+      : `${from.toLocaleDateString('th-TH', { dateStyle: 'medium' })}${days > 1 ? ` – ${new Date(to - 1).toLocaleDateString('th-TH', { dateStyle: 'medium' })}` : ''}`;
+    $('#apKpi').innerHTML = `
+      <div class="tile t-blue"><span class="label">นัดทั้งหมด</span><span class="num">${counted.length} <small>นัด</small></span></div>
+      <div class="tile t-green"><span class="label">มาตามนัด</span><span class="num">${att} <small>คน</small></span></div>
+      <div class="tile t-red"><span class="label">ไม่มาตามนัด</span><span class="num">${ns} <small>คน</small></span></div>
+      <div class="tile t-orange"><span class="label">ยังไม่บันทึกผล</span><span class="num">${pending} <small>นัด</small></span></div>
+      <div class="tile t-slate"><span class="label">รอวันนัด</span><span class="num">${upcoming} <small>นัด</small></span></div>
+      <div class="tile t-green"><span class="label">อัตรามาตามนัด</span><span class="num">${rate === null ? '–' : `${rate} <small>%</small>`}</span></div>`;
+
+    let lastDay = '';
+    $('#apBody').innerHTML = list.map((a) => {
+      const d = toDate(a.startAt); const k = dayKey(d);
+      const head = k !== lastDay && days > 1 ? `<tr class="day-row"><td colspan="6">${esc(d.toLocaleDateString('th-TH', { weekday: 'long', day: 'numeric', month: 'long' }))}</td></tr>` : '';
+      lastDay = k;
+      const p = pById.get(a.patientId);
+      return `${head}<tr class="${isOverdue(a) ? 'row-warn' : ''}">
+        <td style="white-space:nowrap"><b>${fmtTime(d)}</b>${days > 1 ? '' : ''}</td>
+        <td>${p ? `<a href="#/patient/${a.patientId}" style="text-decoration:none;color:inherit"><div style="font-weight:600">${esc(fullName(p))}</div><div class="muted small">HN ${esc(p.hn)} · โทร ${esc(p.phone || '–')}</div></a>` : '<span class="muted">–</span>'}</td>
+        <td>${esc(APPT_TYPES[a.type] || a.type)}${a.note ? `<div class="muted small">${esc(a.note)}</div>` : ''}</td>
+        <td>${esc(a.doctorName || '–')}</td>
+        <td>${apptStatusTag(a)}${a.statusNote ? `<div class="muted small">${esc(a.statusNote)}</div>` : ''}${a.markedByName ? `<div class="muted small">โดย ${esc(a.markedByName)}</div>` : ''}${a.status === 'scheduled' ? remindText(a) : ''}</td>
+        <td class="no-print" style="text-align:right">${apptActions(a)}</td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="empty">ไม่มีนัดในช่วงนี้</td></tr>';
+    bindApptActions(list, draw);
+  };
+
+  $$('[data-range]').forEach((b) => b.addEventListener('click', () => {
+    AF.range = b.dataset.range;
+    $$('[data-range]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    $('#customBox').hidden = AF.range !== 'custom';
+    draw();
+  }));
+  ['#apFrom', '#apTo'].forEach((s) => $(s).addEventListener('change', draw));
+  $('#apStatus').addEventListener('change', (e) => { AF.status = e.target.value; draw(); });
+  $('#apDoc')?.addEventListener('change', (e) => { AF.doctor = e.target.value; draw(); });
+  $('#apAdd').addEventListener('click', async () => { if (await apptDialog({ patients })) draw(); });
+  $('#apPrint').addEventListener('click', () => window.print());
+  $('#apRemind')?.addEventListener('click', async () => {
+    const t0 = new Date(startOfDay().getTime() + 86400000);
+    const list = (await loadAppointments(t0, new Date(t0.getTime() + 86400000))).filter((a) => a.status === 'scheduled' && a.remind !== false && !a.reminderSentAt);
+    const { action } = await modal('ส่ง LINE แจ้งเตือนนัดพรุ่งนี้', `<p>นัดพรุ่งนี้ที่ยังไม่ได้แจ้งเตือน <b>${list.length} นัด</b></p>
+      <p class="muted small">ระบบส่งอัตโนมัติทุกวันตามเวลาที่ตั้งไว้อยู่แล้ว ปุ่มนี้ใช้ส่งทันที เช่น เพิ่งเพิ่มนัดหลังรอบส่ง · 1 ข้อความต่อนัด (นับโควตา LINE OA) · นัดที่ส่งแล้วจะไม่ส่งซ้ำ</p>`,
+    [['ยกเลิก', 'cancel'], ['ส่งตอนนี้', 'ok', 'btn-primary']]);
+    if (action !== 'ok') return;
+    try {
+      const r = await call('sendApptReminders', {});
+      toast(`ส่งแล้ว ${r.sent} นัด${r.skipped ? ` · ข้าม ${r.skipped} (ไม่ได้ผูก LINE)` : ''}${r.failed ? ` · ไม่สำเร็จ ${r.failed}` : ''}`, 5000);
+      draw();
+    } catch (err) { toast(errMsg(err)); }
+  });
+  $('#apCsv').addEventListener('click', () => {
+    const rows = [['วันที่', 'เวลา', 'HN', 'ชื่อ-นามสกุล', 'เบอร์โทร', 'ประเภท', 'แพทย์', 'สถานะ', 'หมายเหตุ', 'บันทึกผลโดย']].concat(shown.map((a) => {
+      const d = toDate(a.startAt); const p = pById.get(a.patientId) || {};
+      return [d.toLocaleDateString('th-TH'), fmtTime(d), p.hn || '', fullName(p), p.phone || '', APPT_TYPES[a.type] || a.type, a.doctorName || '',
+        isOverdue(a) ? 'ยังไม่บันทึกผล' : APPT_STATUS[a.status], [a.note, a.statusNote].filter(Boolean).join(' / '), a.markedByName || ''];
+    }));
+    const csv = '﻿' + rows.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a'); a.href = url; a.download = `${APP_NAME}-นัดหมาย.csv`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 20000);
+  });
+  draw();
+}
+
+// ---------- นัดหมายในหน้าคนไข้ ----------
+async function loadPatientAppts(p) {
+  const box = $('#apptList');
+  if (!box) return;
+  const from = new Date(Date.now() - 180 * 86400000); const to = new Date(Date.now() + 400 * 86400000);
+  let list = [];
+  try { list = await loadAppointments(from, to, p.id); } catch (err) { console.error(err); box.innerHTML = '<div class="empty">โหลดนัดไม่สำเร็จ</div>'; return; }
+  const now = startOfDay().getTime();
+  const upcoming = list.filter((a) => toDate(a.startAt).getTime() >= now && a.status === 'scheduled');
+  const past = list.filter((a) => !upcoming.includes(a)).reverse().slice(0, 12);
+  const counted = list.filter((a) => a.status === 'attended' || a.status === 'no_show');
+  const att = counted.filter((a) => a.status === 'attended').length;
+  $('#apptSum').textContent = counted.length ? `มาตามนัด ${att}/${counted.length} ครั้ง (${Math.round(att / counted.length * 100)}%)` : '';
+  const row = (a) => `<tr class="${isOverdue(a) ? 'row-warn' : ''}"><td style="white-space:nowrap">${esc(fmtDT(toDate(a.startAt)))}</td><td>${esc(APPT_TYPES[a.type] || a.type)}${a.note ? `<div class="muted small">${esc(a.note)}</div>` : ''}</td>
+    <td>${esc(a.doctorName || '–')}</td><td>${apptStatusTag(a)}${a.statusNote ? `<div class="muted small">${esc(a.statusNote)}</div>` : ''}${a.status === 'scheduled' ? remindText(a) : ''}</td><td class="no-print" style="text-align:right">${apptActions(a)}</td></tr>`;
+  box.innerHTML = list.length ? `<table><thead><tr><th>วันเวลา</th><th>ประเภท</th><th>แพทย์</th><th>สถานะ</th><th class="no-print"></th></tr></thead><tbody>
+    ${upcoming.length ? `<tr class="day-row"><td colspan="5">นัดที่จะถึง</td></tr>${upcoming.map(row).join('')}` : ''}
+    ${past.length ? `<tr class="day-row"><td colspan="5">นัดที่ผ่านมา</td></tr>${past.map(row).join('')}` : ''}</tbody></table>`
+    : '<div class="empty">ยังไม่มีนัด</div>';
+  const next = upcoming[0];
+  if ($('#nextAppt')) $('#nextAppt').innerHTML = next ? `<b>นัดครั้งถัดไป:</b> ${esc(fmtDT(toDate(next.startAt)))} · ${esc(APPT_TYPES[next.type] || '')}${next.doctorName ? ` · ${esc(next.doctorName)}` : ''}` : '';
+  bindApptActions(list, () => loadPatientAppts(p), box);
+}
+
+// ============================================================
+// รายชื่อคนไข้
+// ============================================================
+async function viewPatients() {
+  shell('patients', `
+    <div class="page-head"><div><h1>${isNurse() ? 'คนไข้' : 'คนไข้ของฉัน'}</h1><span class="sub" id="count"></span></div>
+      <input class="search" id="search" placeholder="ค้นหาชื่อ หรือ HN" aria-label="ค้นหาคนไข้"></div>
+    <section class="panel"><div class="table-wrap"><table><thead><tr><th>คนไข้</th><th>โปรแกรม</th><th>ความดันล่าสุด</th><th>น้ำตาลล่าสุด</th><th>บันทึกล่าสุด</th><th>สถานะ</th></tr></thead>
+    <tbody id="pBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
+  let patients = [];
+  try { patients = await loadPatients(); }
+  catch (err) { console.error(err); $('#pBody').innerHTML = '<tr><td colspan="6" class="empty">โหลดไม่สำเร็จ</td></tr>'; return; }
+
+  const draw = (list) => {
+    $('#count').textContent = `${list.length} คน`;
+    $('#pBody').innerHTML = list.map((p) => {
+      const bp = p.latest?.bp, g = p.latest?.glucose;
+      return `<tr class="click" data-id="${p.id}">
+        <td><div style="font-weight:600">${esc(fullName(p))}</div><div class="muted small">HN ${esc(p.hn)}</div></td>
+        <td>${(p.programs || []).map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x] || x)}</span>`).join(' ')}</td>
+        <td>${bp ? `<span class="tag ${bp.level}">${bp.values.sys}/${bp.values.dia}</span>` : '<span class="muted">–</span>'}</td>
+        <td>${g ? `<span class="tag ${g.level}">${g.values.mgdl}</span>` : '<span class="muted">–</span>'}</td>
+        <td class="muted">${fmtDT(toDate(p.lastVitalAt))}</td>
+        <td>${p.status === 'active' ? '<span class="tag normal">ใช้งาน</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="empty">ไม่พบคนไข้</td></tr>';
+    $$('tr[data-id]').forEach((tr) => tr.addEventListener('click', () => { location.hash = `#/patient/${tr.dataset.id}`; }));
+  };
+  draw(patients);
+  $('#search').addEventListener('input', (e) => {
+    const s = e.target.value.trim().toLowerCase();
+    draw(s ? patients.filter((p) => fullName(p).toLowerCase().includes(s) || String(p.hn || '').includes(s)) : patients);
+  });
+}
+
+// ============================================================
+// คนไข้รายคน
+// ============================================================
+const LV_COLOR = { warning: '#E08A2A', critical: '#D64545' };
+function niceAxis(lo, hi) {
+  if (!(hi > lo)) hi = lo + 1;
+  const raw = (hi - lo) / 5;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const n = raw / mag;
+  const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
+  return { lo: Math.floor(lo / step + 1e-9) * step, hi: Math.ceil(hi / step - 1e-9) * step, step };
+}
+function lineChart({ title, unit, series, lines = [], yMin, yMax, start, end, W = 860, H = 240 }) {
+  const L = 44, R = 14, T = 22, B = 28;
+  const ax = niceAxis(yMin, yMax); yMin = ax.lo; yMax = ax.hi;
+  const x = (t) => L + ((t - start) / Math.max(1, end - start)) * (W - L - R);
+  const y = (v) => T + (1 - (v - yMin) / Math.max(1e-9, yMax - yMin)) * (H - T - B);
+  const step = ax.step; const dp = step < 1 ? 1 : 0;
+  let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟ${esc(title)} หน่วย ${esc(unit)}">`;
+  out += `<text x="${L}" y="13" font-size="12" font-weight="700" fill="#4B5563">${esc(unit)}</text>`;
+  for (let v = yMin; v <= yMax + 1e-9; v += step) {
+    out += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#EEF0F4"/><text x="${L - 6}" y="${y(v) + 4}" font-size="11" fill="#6B7280" text-anchor="end">${v.toFixed(dp)}</text>`;
+  }
+  for (const ln of lines) {
+    if (ln.v < yMin || ln.v > yMax) continue;
+    out += `<line x1="${L}" x2="${W - R}" y1="${y(ln.v)}" y2="${y(ln.v)}" stroke="#F0A04B" stroke-dasharray="6 4" stroke-width="1.4"/><text x="${W - R}" y="${y(ln.v) - 4}" font-size="11" fill="#A85A10" text-anchor="end">${esc(ln.label)}</text>`;
+  }
+  for (const s of series) {
+    if (s.points.length > 1) out += `<polyline points="${s.points.map((p) => `${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round"/>`;
+    for (const p of s.points) {
+      const cx = x(p.t).toFixed(1); const cy = y(p.v).toFixed(1);
+      const c = LV_COLOR[p.level] || s.color; const abn = !!LV_COLOR[p.level];
+      if (abn) out += `<circle class="ring" cx="${cx}" cy="${cy}" r="10" fill="${c}"/>`;
+      out += `<circle class="pt" data-v="${p.id}" cx="${cx}" cy="${cy}" r="${abn ? 5 : 3.4}" fill="${abn ? c : '#fff'}" stroke="${abn ? '#fff' : c}" stroke-width="2"><title>${esc(fmtDT(new Date(p.t)))} · ${esc(s.label)} ${p.v} ${esc(unit)}${abn ? ` · ${LEVEL_TEXT[p.level]}` : ''}</title></circle>`;
+    }
+  }
+  for (let i = 0; i <= 4; i++) {
+    const t = start + ((end - start) * i) / 4;
+    out += `<text x="${x(t)}" y="${H - 8}" font-size="11" fill="#6B7280" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${fmtDate(new Date(t))}</text>`;
+  }
+  const legend = `<div class="legend">${series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)}</span>`).join('')}${lines.length ? '<span><i style="background:#F0A04B"></i>เกณฑ์</span>' : ''}<span><i class="abn-dot"></i>ผิดปกติ (คลิกจุดดูรายละเอียด)</span></div>`;
+  return `${out}</svg>${legend}`;
+}
+
+async function viewPatient(pid) {
+  shell('patients', '<div class="empty">กำลังโหลด…</div>');
+  const pSnap = await getDoc(doc(db, 'patients', pid)).catch(() => null);
+  if (!pSnap?.exists()) { $('#main').innerHTML = '<div class="empty">ไม่พบคนไข้ หรือไม่มีสิทธิ์ดูข้อมูลคนไข้รายนี้</div>'; return; }
+  const p = { id: pid, ...pSnap.data() };
+  RX = p.insulin || [];
+  const t = mergeThresholds(p.thresholds);
+  const docsName = new Map(S.doctors.map((d) => [d.uid, d.name]));
+  const cgm = p.cgm || {};
+  const metrics = metricsOf(p);
+  const panel = (id, title) => `<section class="panel" id="${id}Panel" hidden><div class="panel-head"><h2>${title}</h2><span class="muted small" id="${id}Sum"></span></div><div class="panel-body chart" id="${id}Chart"></div></section>`;
+
+  $('#main').innerHTML = `
+    <div class="page-head">
+      <div><h1>${esc(fullName(p))}</h1>
+        <span class="sub">HN ${esc(p.hn)} · ${esc(p.birthDate || '')} · โทร ${esc(p.phone || '–')} ${p.heightCm ? `· สูง ${p.heightCm} cm` : ''}</span>
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${metrics.map((x) => `<span class="tag blue">${esc(METRIC_TEXT[x])}</span>`).join('')}
+          ${(p.programs || []).filter((x) => x === 'food' || x === 'cgm').map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x])}</span>`).join('')}
+          ${p.status === 'active' ? '<span class="tag normal">ผูก LINE แล้ว</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</div>
+        <div class="small" id="nextAppt" style="margin-top:6px"></div>
+        ${RX.length ? `<div class="small" style="margin-top:6px"><b>อินซูลินที่สั่ง:</b> ${RX.map((r) => `${esc(insulinName(r))} ${r.units} ยูนิต (${esc(r.slots.map(slotLabel).join(', '))})`).join(' · ')}</div>` : ''}</div>
+      <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
+        ${cgm.linxUrl ? `<a class="btn" href="${esc(cgm.linxUrl)}" target="_blank" rel="noopener noreferrer">เปิดกราฟ CGM ใน LinX</a>` : ''}
+        <button class="btn" id="addAppt">+ นัดหมาย</button>
+        <button class="btn" id="record">บันทึกค่าแทนคนไข้</button>
+        ${isNurse() ? '<button class="btn" id="edit">แก้ไขข้อมูล</button>' : ''}
+        <button class="btn btn-primary" id="print">พิมพ์ / บันทึก PDF</button></div>
+    </div>
+    <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<button data-days="${d}" aria-pressed="${d === 30}">${d} วัน</button>`).join('')}</div>
+    <div id="vDetail" class="no-print" aria-live="polite"></div>
+    ${panel('bp', 'ความดันโลหิต <span class="unit">mmHg</span>')}
+    ${panel('pulse', 'ชีพจร <span class="unit">ครั้ง/นาที</span>')}
+    <section class="panel" id="gPanel"><div class="panel-head"><h2>ตารางน้ำตาลรายวัน <span class="unit">mg/dL</span></h2>
+      <span class="muted small">เป้า: ก่อนอาหาร ${t.glucose.preLow}–${t.glucose.preHigh} · หลังอาหาร &lt;${t.glucose.postHigh} · ก่อนนอน ${t.glucose.bedLow}–${t.glucose.bedHigh}</span></div>
+      <div class="table-wrap" id="gTable"><div class="empty">กำลังโหลด…</div></div></section>
+    <section class="panel" id="insPanel" hidden><div class="panel-head"><h2>อินซูลิน <span class="unit">ยูนิต</span></h2><span class="muted small" id="insSum"></span></div>
+      <div class="table-wrap" id="insTable"></div></section>
+    ${panel('spo2', 'ออกซิเจนปลายนิ้ว <span class="unit">%</span>')}
+    ${panel('temp', 'อุณหภูมิ <span class="unit">°C</span>')}
+    ${panel('weight', 'น้ำหนัก <span class="unit">kg</span>')}
+    ${(p.programs || []).includes('food') ? `<section class="panel"><div class="panel-head"><h2 id="mealTitle">อาหารและน้ำตาลรายมื้อ</h2><span class="muted small no-print">คลิกแถววันที่ในตารางน้ำตาลเพื่อเปลี่ยนวัน</span></div><div class="panel-body"><div class="meals" id="meals"></div></div></section>` : ''}
+    <section class="panel"><div class="panel-head"><h2>นัดหมาย</h2><span class="muted small" id="apptSum"></span></div>
+      <div class="table-wrap" id="apptList"><div class="empty">กำลังโหลด…</div></div></section>
+    <section class="panel"><div class="panel-head"><h2>รายการที่บันทึก</h2></div>
+      <div class="table-wrap"><table><thead><tr><th>เวลา</th><th>ค่า</th><th>ระดับ</th><th>ที่มา</th><th>การติดตาม</th></tr></thead><tbody id="vBody"></tbody></table></div></section>
+    <div class="row">
+      <section class="panel grow"><div class="panel-head"><h2>บันทึกทางการพยาบาล</h2></div>
+        <div class="panel-body"><div id="notes"><span class="muted">กำลังโหลด…</span></div>
+          <div class="no-print" style="display:flex;flex-direction:column;gap:8px"><textarea class="search" id="noteText" rows="3" maxlength="2000" placeholder="เพิ่มบันทึก…" aria-label="เพิ่มบันทึก"></textarea>
+          <button class="btn btn-primary" id="addNote" style="align-self:flex-end">บันทึก</button></div></div></section>
+      <section class="panel aside"><div class="panel-head"><h2>ทีมดูแล</h2></div><div class="panel-body">
+        <div>${(p.careTeam || []).map((u) => `<div>${esc(docsName.get(u) || (u === S.user.uid ? S.staff.name : 'แพทย์'))}</div>`).join('') || '<span class="muted">ยังไม่ได้ระบุแพทย์</span>'}</div>
+        ${(p.programs || []).includes('cgm') ? `<div class="small"><b>CGM</b> · ${cgm.active === false ? 'หยุดติดตาม' : 'กำลังติดตาม'}${cgm.enrolledAt ? ` · ลงทะเบียน ${esc(cgm.enrolledAt)}` : ''}</div>` : ''}
+        ${isNurse() && p.status === 'active' ? '<button class="btn btn-danger btn-sm no-print" id="unlink">ยกเลิกการผูก LINE</button>' : ''}
+      </div></section>
+    </div>`;
+
+  let days = 30;
+  $('#print').addEventListener('click', () => window.print());
+  $('#edit')?.addEventListener('click', () => editPatient(p));
+  $('#record').addEventListener('click', () => recordForPatient(p, () => loadPatientData(p, days)));
+  $('#addAppt').addEventListener('click', async () => { if (await apptDialog({ patient: p })) loadPatientAppts(p); });
+  $('#unlink')?.addEventListener('click', async () => {
+    const { action } = await modal('ยกเลิกการผูก LINE', '<p>คนไข้จะกลับไปเห็นเมนูหลักของ OA และต้องลงทะเบียนใหม่หากต้องการใช้งานอีก ข้อมูลที่บันทึกไว้ยังอยู่ครบ</p>',
+      [['ยกเลิก', 'cancel'], ['ยืนยัน', 'ok', 'btn-danger']]);
+    if (action !== 'ok') return;
+    try { await call('unlinkPatientLine', { patientId: pid }); toast('ยกเลิกการผูกแล้ว'); viewPatient(pid); } catch (err) { toast(errMsg(err)); }
+  });
+  $('#addNote').addEventListener('click', async () => {
+    const text = $('#noteText').value.trim();
+    if (!text) return;
+    try {
+      await addDoc(collection(db, 'nurseNotes'), { patientId: pid, text, authorUid: S.user.uid, authorName: S.staff.name || '', createdAt: serverTimestamp() });
+      $('#noteText').value = ''; loadNotes(pid);
+    } catch (err) { console.error(err); toast('บันทึกไม่สำเร็จ'); }
+  });
+  $$('[data-days]').forEach((b) => b.addEventListener('click', () => {
+    $$('[data-days]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    days = Number(b.dataset.days);
+    loadPatientData(p, days);
+  }));
+
+  loadPatientData(p, days);
+  loadNotes(pid);
+  loadPatientAppts(p);
+}
+
+function pulseLevel(v, t) {
+  if (v < t.pulse.critLow || v > t.pulse.critHigh) return 'critical';
+  if (v < t.pulse.low || v > t.pulse.high) return 'warning';
+  return 'normal';
+}
+
+async function loadPatientData(p, days) {
+  const end = Date.now();
+  const start = startOfDay(new Date(end - (days - 1) * 86400000)).getTime();
+  const t = mergeThresholds(p.thresholds);
+  let vitals = [];
+  try {
+    const snap = await getDocs(query(collection(db, 'vitals'), where('patientId', '==', p.id),
+      where('takenAt', '>=', Timestamp.fromMillis(start)), orderBy('takenAt', 'desc'), limit(1500)));
+    vitals = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch (err) { console.error(err); toast('โหลดข้อมูลไม่สำเร็จ'); return; }
+  const byId = new Map(vitals.map((v) => [v.id, v]));
+  const pt = (v, val, level = v.level) => ({ t: toDate(v.takenAt).getTime(), v: val, level, id: v.id });
+  const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+  const pctOk = (a) => (a.length ? Math.round(a.filter((v) => v.level === 'normal').length / a.length * 100) : 0);
+  const of = (type) => vitals.filter((v) => v.type === type).reverse();
+  const show = (id, html, sum) => { $(`#${id}Panel`).hidden = !html; if (html) { $(`#${id}Chart`).innerHTML = html; $(`#${id}Sum`).textContent = sum; } };
+
+  // ---- ความดัน + ชีพจร (กราฟแยก) ----
+  const bp = of('bp');
+  if (bp.length) {
+    const sys = bp.map((v) => v.values.sys); const dia = bp.map((v) => v.values.dia);
+    show('bp', lineChart({ title: 'ความดัน', unit: 'mmHg', start, end, yMin: Math.max(0, Math.min(60, ...dia) - 10), yMax: Math.max(180, ...sys) + 10,
+      series: [{ label: 'ตัวบน', color: '#2D7FE0', points: bp.map((v) => pt(v, v.values.sys)) }, { label: 'ตัวล่าง', color: '#7A8CA8', points: bp.map((v) => pt(v, v.values.dia)) }],
+      lines: [{ v: t.bp.sysHigh, label: `${t.bp.sysHigh}` }, { v: t.bp.diaHigh, label: `${t.bp.diaHigh}` }] }),
+    `เฉลี่ย ${Math.round(avg(sys))}/${Math.round(avg(dia))} mmHg · ${bp.length} ครั้ง · ในเกณฑ์ ${pctOk(bp)}%`);
+    const withP = bp.filter((v) => v.values.pulse);
+    const pul = withP.map((v) => v.values.pulse);
+    show('pulse', withP.length ? lineChart({ title: 'ชีพจร', unit: 'ครั้ง/นาที', start, end, H: 200,
+      yMin: Math.max(0, Math.min(t.pulse.low, ...pul) - 10), yMax: Math.max(t.pulse.high, ...pul) + 10,
+      series: [{ label: 'ชีพจร', color: '#B4572E', points: withP.map((v) => pt(v, v.values.pulse, pulseLevel(v.values.pulse, t))) }],
+      lines: [{ v: t.pulse.high, label: `${t.pulse.high}` }, { v: t.pulse.low, label: `${t.pulse.low}` }] }) : '',
+    `เฉลี่ย ${Math.round(avg(pul))} ครั้ง/นาที · ต่ำสุด ${pul.length ? Math.min(...pul) : '–'} · สูงสุด ${pul.length ? Math.max(...pul) : '–'}`);
+  } else { show('bp', ''); show('pulse', ''); }
+
+  // ---- ออกซิเจน / อุณหภูมิ / น้ำหนัก ----
+  const sp = of('spo2');
+  show('spo2', sp.length ? lineChart({ title: 'ออกซิเจน', unit: '%', start, end, H: 200, yMin: Math.min(85, ...sp.map((v) => v.values.pct)) - 2, yMax: 100,
+    series: [{ label: 'SpO2', color: '#2D7FE0', points: sp.map((v) => pt(v, v.values.pct)) }], lines: [{ v: t.spo2.warn, label: `${t.spo2.warn}%` }, { v: t.spo2.crit, label: `${t.spo2.crit}%` }] }) : '',
+  sp.length ? `ต่ำสุด ${Math.min(...sp.map((v) => v.values.pct))}% · เฉลี่ย ${Math.round(avg(sp.map((v) => v.values.pct)))}% · ${sp.length} ครั้ง` : '');
+  const tp = of('temp');
+  show('temp', tp.length ? lineChart({ title: 'อุณหภูมิ', unit: '°C', start, end, H: 200, yMin: Math.min(35, ...tp.map((v) => Math.floor(v.values.c))), yMax: Math.max(39.5, ...tp.map((v) => Math.ceil(v.values.c))),
+    series: [{ label: 'อุณหภูมิ', color: '#B4572E', points: tp.map((v) => pt(v, v.values.c)) }], lines: [{ v: t.temp.feverWarn, label: `มีไข้ ${t.temp.feverWarn}` }, { v: t.temp.feverCrit, label: `${t.temp.feverCrit}` }] }) : '',
+  tp.length ? `สูงสุด ${Math.max(...tp.map((v) => v.values.c))} °C · มีไข้ ${tp.filter((v) => v.level !== 'normal').length} ครั้ง` : '');
+  const wt = of('weight');
+  if (wt.length) {
+    const kg = wt.map((v) => v.values.kg); const diff = Math.round((kg[kg.length - 1] - kg[0]) * 10) / 10;
+    show('weight', lineChart({ title: 'น้ำหนัก', unit: 'kg', start, end, H: 200, yMin: Math.floor(Math.min(...kg) - 2), yMax: Math.ceil(Math.max(...kg) + 2),
+      series: [{ label: 'น้ำหนัก', color: '#4A5A78', points: wt.map((v) => pt(v, v.values.kg)) }] }),
+    `ล่าสุด ${kg[kg.length - 1]} kg · เปลี่ยนแปลง ${diff > 0 ? '+' : ''}${diff} kg`);
+  } else show('weight', '');
+
+  // ---- อินซูลิน ----
+  const ins = vitals.filter((v) => v.type === 'insulin');
+  $('#insPanel').hidden = !ins.length && !metricsOf(p).includes('insulin');
+  if (!$('#insPanel').hidden) {
+    const icols = INSULIN_SLOTS.map((x) => x.id);
+    const idays = new Map();
+    for (const v of ins) { const d = toDate(v.takenAt); const k = dayKey(d); if (!idays.has(k)) idays.set(k, { date: startOfDay(d), cells: {} }); (idays.get(k).cells[v.context] ||= []).push(v); }
+    const icell = (list) => (list?.length ? `<td>${list.map((v) => `<span class="ins ${v.level}" data-v="${v.id}" title="${esc((v.reasons || []).join(' · '))}">${v.values.missed ? 'ไม่ได้ฉีด' : v.values.units}</span>`).join(' ')}</td>` : '<td class="na">–</td>');
+    const mismatch = ins.filter((v) => v.level !== 'normal').length;
+    $('#insSum').textContent = `${ins.length} ครั้ง · ไม่ตรงที่สั่ง/ไม่ได้ฉีด ${mismatch} ครั้ง`;
+    $('#insTable').innerHTML = ins.length ? `<table class="g7"><thead><tr><th>วันที่</th>${INSULIN_SLOTS.map((x) => `<th>${esc(x.label)}</th>`).join('')}</tr></thead><tbody>
+      ${[...idays.values()].sort((a, b) => b.date - a.date).slice(0, 14).map((r) => `<tr><td style="font-weight:600">${esc(r.date.toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short' }))}</td>${icols.map((c) => icell(r.cells[c])).join('')}</tr>`).join('')}
+      </tbody></table><p class="muted small" style="padding:8px 4px 0">สีส้ม = ไม่ตรงกับที่แพทย์สั่ง หรือไม่ได้ฉีด (ระบบแจ้งพยาบาลทุกครั้ง) · ชี้ที่ตัวเลขเพื่อดูเหตุผล</p>` : '<div class="empty">ยังไม่มีการบันทึกอินซูลินในช่วงนี้</div>';
+  }
+
+  // ---- ตารางน้ำตาล (แสดงสูงสุด 14 วันล่าสุด) ----
+  const glu = vitals.filter((v) => v.type === 'glucose');
+  $('#gPanel').hidden = !glu.length && !metricsOf(p).includes('glucose');
+  const cols = ['pre_breakfast', 'post_breakfast', 'pre_lunch', 'post_lunch', 'pre_dinner', 'post_dinner', 'bedtime'];
+  const byDay = new Map();
+  for (const v of glu) {
+    const d = toDate(v.takenAt); const k = dayKey(d);
+    if (!byDay.has(k)) byDay.set(k, { date: startOfDay(d), slots: {}, other: [] });
+    const row = byDay.get(k);
+    if (cols.includes(v.context)) { if (!row.slots[v.context]) row.slots[v.context] = v; } else row.other.push(v);
+  }
+  const cell = (v) => {
+    if (!v) return '<td class="na">–</td>';
+    return `<td class="${v.level === 'critical' ? 'crit' : v.level === 'warning' ? 'hi' : ''}" data-v="${v.id}">${v.values.mgdl}</td>`;
+  };
+  const rows = [...byDay.values()].sort((a, b) => b.date - a.date).slice(0, 14);
+  const avgCol = (c) => { const a = glu.filter((v) => v.context === c).map((v) => v.values.mgdl); return a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : '–'; };
+  $('#gTable').innerHTML = rows.length ? `<table class="g7"><thead>
+    <tr><th rowspan="2">วันที่</th><th colspan="2">เช้า</th><th colspan="2">กลางวัน</th><th colspan="2">เย็น</th><th rowspan="2">ก่อนนอน</th><th rowspan="2">อื่นๆ</th></tr>
+    <tr><th>ก่อน</th><th>หลัง</th><th>ก่อน</th><th>หลัง</th><th>ก่อน</th><th>หลัง</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr class="click" data-day="${r.date.getTime()}"><td style="font-weight:600">${esc(r.date.toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short' }))}</td>
+      ${cols.map((c) => cell(r.slots[c])).join('')}
+      <td>${r.other.map((v) => `<span class="${v.level !== 'normal' ? 'tag ' + v.level : ''}" title="${esc(slotLabel(v.context))}">${v.values.mgdl}</span>`).join(' ') || '<span class="muted">–</span>'}</td></tr>`).join('')}
+    <tr style="background:#FAFBFC;font-weight:700"><td>เฉลี่ย</td>${cols.map((c) => `<td>${avgCol(c)}</td>`).join('')}<td></td></tr>
+    </tbody></table>` : '<div class="empty">ไม่มีข้อมูลน้ำตาลในช่วงนี้</div>';
+
+  if ((p.programs || []).includes('food')) {
+    const latestDay = rows[0]?.date || startOfDay();
+    loadMeals(p, latestDay, glu);
+    $$('tr[data-day]').forEach((tr) => tr.addEventListener('click', () => loadMeals(p, new Date(Number(tr.dataset.day)), glu)));
+  }
+
+  // ---- คลิกจุดบนกราฟ / ช่องในตาราง → แสดงรายละเอียด ----
+  const staffName = new Map(S.doctors.map((d) => [d.uid, d.name]));
+  const showDetail = (id) => {
+    const v = byId.get(id); if (!v) return;
+    $$('.pt').forEach((c) => c.classList.toggle('sel', c.dataset.v === id));
+    $('#vDetail').innerHTML = `<div class="detail lv-${v.level}"><div><b>${fmtDT(toDate(v.takenAt))}</b> · ${esc(VITAL_TYPES[v.type]?.label || '')}</div>
+      <div>${vitalText(v)} <span class="tag ${v.level}">${LEVEL_TEXT[v.level] || ''}</span> ${(v.reasons || []).length ? `<span class="small">${esc(v.reasons.join(' · '))}</span>` : ''}</div>
+      <div class="muted small">${esc(SOURCE_TEXT[v.source] || '')}${v.note ? ` · ${esc(v.note)}` : ''}${v.ackAt ? ` · รับทราบ ${fmtDT(toDate(v.ackAt))}${v.ackNote ? ` (${esc(v.ackNote)})` : ''}` : v.needsAck ? ' · รอรับทราบ' : ''}</div>
+      <button class="btn btn-sm" id="closeDetail">ปิด</button></div>`;
+    $('#closeDetail').addEventListener('click', () => { $('#vDetail').innerHTML = ''; $$('.pt').forEach((c) => c.classList.remove('sel')); });
+  };
+  $$('[data-v]').forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); showDetail(el.dataset.v); }));
+
+  // ---- รายการทั้งหมด ----
+  $('#vBody').innerHTML = vitals.slice(0, 150).map((v) => `<tr>
+    <td class="muted">${fmtDT(toDate(v.takenAt))}</td><td>${vitalText(v)}${v.note ? `<div class="muted small">${esc(v.note)}</div>` : ''}</td>
+    <td>${v.level ? `<span class="tag ${v.level}">${LEVEL_TEXT[v.level]}</span>${(v.reasons || []).length ? `<div class="small muted">${esc(v.reasons.join(' · '))}</div>` : ''}` : '<span class="muted small">กำลังประเมิน</span>'}</td>
+    <td class="muted small">${esc(SOURCE_TEXT[v.source] || v.source || '')}${v.source === 'staff' && v.enteredBy ? `<div>${esc(v.enteredBy === S.user.uid ? 'คุณ' : staffName.get(v.enteredBy) || '')}</div>` : ''}</td>
+    <td class="small">${v.needsAck ? `<span class="tag critical">รอรับทราบ</span>${isNurse() ? ` <button class="btn btn-sm" data-ack2="${v.id}">รับทราบ</button>` : ''}` : v.ackAt ? `รับทราบ ${fmtDT(toDate(v.ackAt))}${v.ackBy === S.user.uid ? ' (คุณ)' : staffName.get(v.ackBy) ? ` (${esc(staffName.get(v.ackBy))})` : ''}${v.ackNote ? `<div class="muted">${esc(v.ackNote)}</div>` : ''}` : ''}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="empty">ไม่มีข้อมูลในช่วงนี้</td></tr>';
+  $$('[data-ack2]').forEach((b) => b.addEventListener('click', async () => { await ackVital(b.dataset.ack2); loadPatientData(p, days); }));
+}
+
+// ---------- เจ้าหน้าที่บันทึกค่าแทนคนไข้ (เช่น คนไข้โทรแจ้ง หรือวัดที่โรงพยาบาล) ----------
+const RECORD_FIELDS = {
+  bp: [['sys', 'ตัวบน', 'mmHg', 50, 300], ['dia', 'ตัวล่าง', 'mmHg', 30, 200], ['pulse', 'ชีพจร', 'ครั้ง/นาที', 20, 250]],
+  glucose: [['mgdl', 'น้ำตาล', 'mg/dL', 10, 800]],
+  weight: [['kg', 'น้ำหนัก', 'kg', 20, 300]],
+  temp: [['c', 'อุณหภูมิ', '°C', 30, 45]],
+  spo2: [['pct', 'ออกซิเจน', '%', 50, 100], ['pulse', 'ชีพจร (ไม่บังคับ)', 'ครั้ง/นาที', 20, 250, true]],
+  insulin: [['units', 'จำนวน', 'ยูนิต', 0, 200]],
+};
+
+async function recordForPatient(p, done) {
+  const local = (d = new Date()) => { const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
+  const typeOpts = METRICS.map((k) => `<option value="${k}">${esc(METRIC_TEXT[k])}</option>`).join('');
+  const fieldsHtml = (type) => `<div class="grid3">${RECORD_FIELDS[type].map(([id, label, unit]) => `<label class="field">${label} <span class="muted small">(${unit})</span><input name="f_${id}" inputmode="decimal" autocomplete="off"></label>`).join('')}</div>
+    ${type === 'glucose' ? `<label class="field">ช่วงเวลา<select name="ctx">${GLUCOSE_SLOTS.map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join('')}</select></label>` : ''}
+    ${type === 'insulin' ? `<div class="grid2"><label class="field">ยา<select name="drug">${(p.insulin || []).map((r) => `<option value="${esc(r.id)}">${esc(insulinName(r))} (${r.units} ยูนิต)</option>`).join('')}<option value="other">ยาอื่น / ไม่อยู่ในรายการ</option></select></label>
+      <label class="field">ช่วงเวลา<select name="ctx">${INSULIN_SLOTS.map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join('')}</select></label></div>
+      <label class="checks"><label><input type="checkbox" name="missed">ไม่ได้ฉีด / ลืมฉีด</label></label>` : ''}`;
+  const dlgP = modal(`บันทึกค่าแทน ${fullName(p)}`, `
+    <label class="field">ประเภทค่า<select name="type" id="recType">${typeOpts}</select></label>
+    <div id="recFields">${fieldsHtml('bp')}</div>
+    <label class="field">เวลาที่วัด<input name="takenAt" type="datetime-local" value="${local()}" max="${local()}"></label>
+    <label class="field">หมายเหตุ (ไม่บังคับ)<input name="note" maxlength="300" placeholder="เช่น คนไข้โทรแจ้ง / วัดที่โรงพยาบาล"></label>
+    <p class="muted small">บันทึกในชื่อของคุณ ที่มา "เจ้าหน้าที่บันทึกแทน" · ย้อนหลังได้ไม่เกิน 30 วัน</p>`,
+  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+  $('#recType').addEventListener('change', (e) => { $('#recFields').innerHTML = fieldsHtml(e.target.value); });
+  const { action, form } = await dlgP;
+  if (action !== 'ok') return;
+  const type = form.type.value;
+  try {
+    const values = {};
+    for (const [id, label, unit, lo, hi, optional] of RECORD_FIELDS[type]) {
+      const raw = form[`f_${id}`].value.trim().replace(',', '.');
+      if (!raw && (optional || (type === 'insulin' && form.missed?.checked))) continue;
+      const n = Number(raw);
+      if (!raw || !Number.isFinite(n) || n < lo || n > hi) throw new Error(`กรุณาตรวจสอบ${label} (${lo}–${hi} ${unit})`);
+      values[id] = Math.round(n * 10) / 10;
+    }
+    if (type === 'bp' && values.sys <= values.dia) throw new Error('ตัวบนต้องมากกว่าตัวล่าง');
+    if (type === 'insulin') { values.drugId = form.drug.value; if (form.missed.checked) { values.missed = true; values.units = 0; } }
+    const takenAt = new Date(form.takenAt.value || Date.now());
+    if (Number.isNaN(takenAt.getTime()) || takenAt.getTime() > Date.now() + 5 * 60000) throw new Error('เวลาที่วัดต้องไม่เกินเวลาปัจจุบัน');
+    const note = form.note.value.trim();
+    await addDoc(collection(db, 'vitals'), {
+      patientId: p.id, type, values, ...(form.ctx ? { context: form.ctx.value } : {}),
+      takenAt: Timestamp.fromDate(takenAt), source: 'staff', ...(note ? { note } : {}), createdAt: serverTimestamp(), enteredBy: S.user.uid,
+    });
+    toast('บันทึกแล้ว');
+    done?.();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+async function loadMeals(p, day, glu) {
+  const from = startOfDay(day); const to = new Date(from.getTime() + 86400000);
+  $('#mealTitle').textContent = `อาหารและน้ำตาลรายมื้อ · ${from.toLocaleDateString('th-TH', { weekday: 'long', day: 'numeric', month: 'short' })}`;
+  try {
+    const snap = await getDocs(query(collection(db, 'meals'), where('patientId', '==', p.id),
+      where('eatenAt', '>=', Timestamp.fromDate(from)), where('eatenAt', '<', Timestamp.fromDate(to)), orderBy('eatenAt', 'desc')));
+    const sameDay = glu.filter((v) => dayKey(toDate(v.takenAt)) === dayKey(from));
+    const meals = snap.docs.map((d) => d.data()).reverse();
+    const t = mergeThresholds(p.thresholds);
+    const cards = await Promise.all(meals.map(async (m) => {
+      let url = '';
+      try { url = await getDownloadURL(sRef(storage, m.photoPath)); } catch { /* ignore */ }
+      const pre = sameDay.find((v) => v.context === `pre_${m.meal}`);
+      const post = sameDay.find((v) => v.context === `post_${m.meal}`);
+      const diff = pre && post ? post.values.mgdl - pre.values.mgdl : null;
+      const hi = post && post.values.mgdl > t.glucose.postHigh;
+      return `<article class="meal ${hi ? 'hi' : ''}">${url ? `<img src="${esc(url)}" alt="รูปอาหารมื้อ${esc(mealLabel(m.meal))}">` : '<div class="ph"></div>'}
+        <div class="body"><div style="display:flex;justify-content:space-between"><b>${esc(mealLabel(m.meal))}</b><span class="muted">${fmtTime(toDate(m.eatenAt))}</span></div>
+        <p class="muted">${esc(m.caption || '')}</p>
+        ${m.meal !== 'snack' ? `<div class="pair"><span class="p">ก่อน ${pre ? pre.values.mgdl : '–'}</span><span class="muted">→</span><span class="p ${hi ? 'hi' : ''}">หลัง ${post ? post.values.mgdl : '–'}</span>
+          ${diff !== null ? `<span class="d" style="color:${hi ? '#A85A10' : '#4B5563'}">${diff > 0 ? '+' : ''}${diff}</span>` : ''}</div>` : ''}</div></article>`;
+    }));
+    $('#meals').innerHTML = cards.join('') || '<div class="empty">ไม่มีบันทึกอาหารในวันนี้</div>';
+  } catch (err) { console.error(err); $('#meals').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
+}
+
+async function loadNotes(pid) {
+  try {
+    const snap = await getDocs(query(collection(db, 'nurseNotes'), where('patientId', '==', pid), orderBy('createdAt', 'desc'), limit(50)));
+    $('#notes').innerHTML = snap.docs.map((d) => { const n = d.data(); return `<div class="note"><span class="when">${fmtDT(toDate(n.createdAt))}<br>${esc(n.authorName || '')}</span><p style="white-space:pre-line">${esc(n.text)}</p></div>`; }).join('')
+      || '<span class="muted">ยังไม่มีบันทึก</span>';
+  } catch (err) { console.error(err); }
+}
+
+async function editPatient(p) {
+  await loadDoctors();
+  const team = new Set(p.careTeam || []);
+  const cgm = p.cgm || {};
+  const canRemove = S.role === 'admin';
+  const metrics = metricsOf(p);
+  const rxRow = (r = {}, i = 0) => `<div class="rx-row" data-row>
+      <label class="field">ชนิด<select name="rxKind">${INSULIN_KINDS.map((k) => `<option value="${k.id}" ${r.kind === k.id ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}</select></label>
+      <label class="field">ชื่อยา (ไม่บังคับ)<input name="rxName" maxlength="60" value="${esc(r.name || '')}"></label>
+      <label class="field">ยูนิต<input name="rxUnits" inputmode="numeric" maxlength="3" value="${esc(r.units ?? '')}"></label>
+      <div class="field">เวลาที่ฉีด<div class="checks">${INSULIN_SLOTS.map((x) => `<label><input type="checkbox" name="rxSlot${i}" value="${x.id}" ${(r.slots || []).includes(x.id) ? 'checked' : ''}>${esc(x.label)}</label>`).join('')}</div></div>
+      <input type="hidden" name="rxId" value="${esc(r.id || '')}"><button type="button" class="btn btn-sm" data-delrow>ลบยานี้</button></div>`;
+  const dlg = modal(`แก้ไขข้อมูล ${fullName(p)}`, `
+    <div class="field">ค่าที่ให้คนไข้บันทึก<div class="checks">${METRICS.map((k) => `<label><input type="checkbox" name="metric" value="${k}" ${metrics.includes(k) ? 'checked' : ''}>${METRIC_TEXT[k]}</label>`).join('')}</div></div>
+    <div class="field">โปรแกรม<div class="checks">${Object.entries(PROGRAM_TEXT).map(([k, l]) => `<label><input type="checkbox" name="prog" value="${k}" ${(p.programs || []).includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <div class="field">ยาอินซูลินที่แพทย์สั่ง <span class="muted small">(คนไข้เลือกจากรายการนี้ ถ้าฉีดไม่ตรง ระบบแจ้งพยาบาลทุกครั้ง)</span></div>
+    <div id="rxRows">${(p.insulin || []).map((r, i) => rxRow(r, i)).join('')}</div>
+    <button type="button" class="btn btn-sm" id="addRx" style="align-self:flex-start">+ เพิ่มยาอินซูลิน</button>
+    <div class="grid2"><label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" value="${esc(p.heightCm || '')}"></label>
+      <label class="field">เบอร์โทร<input name="phone" value="${esc(p.phone || '')}"></label></div>
+    <div class="field">แพทย์ผู้ดูแล${canRemove ? '' : ' <span class="muted small">(เพิ่มได้ เอาออกได้เฉพาะผู้ดูแลระบบ)</span>'}<div class="checks">
+      ${S.doctors.map((d) => `<label><input type="checkbox" name="doc" value="${esc(d.uid)}" ${team.has(d.uid) ? 'checked' : ''} ${team.has(d.uid) && !canRemove ? 'disabled' : ''}>${esc(d.name)}</label>`).join('') || '<span class="muted small">ยังไม่มีบัญชีแพทย์</span>'}</div></div>
+    <div class="field">CGM (ข้อมูลอยู่ในระบบ LinX)</div>
+    <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url" value="${esc(cgm.linxUrl || '')}"></label>
+    <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${esc(cgm.enrolledAt || '')}"></label>
+      <label class="field">สถานะ<select name="cgmActive"><option value="true" ${cgm.active !== false ? 'selected' : ''}>กำลังติดตาม</option><option value="false" ${cgm.active === false ? 'selected' : ''}>หยุดติดตาม</option></select></label></div>`,
+  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+  let rowN = (p.insulin || []).length;
+  const bindDel = () => $$('[data-delrow]').forEach((b) => { b.onclick = () => b.closest('[data-row]').remove(); });
+  bindDel();
+  $('#addRx').addEventListener('click', () => { $('#rxRows').insertAdjacentHTML('beforeend', rxRow({}, rowN++)); bindDel(); });
+  const { action, form } = await dlg;
+  if (action !== 'ok') return;
+
+  const programs = $$('input[name="prog"]:checked', form).map((x) => x.value);
+  const newMetrics = $$('input[name="metric"]:checked', form).map((x) => x.value);
+  const picked = $$('input[name="doc"]:checked', form).map((x) => x.value);
+  const careTeam = canRemove ? picked : [...new Set([...(p.careTeam || []), ...picked])];
+  const insulin = [];
+  for (const row of $$('[data-row]', form)) {
+    const units = Number(row.querySelector('[name="rxUnits"]').value);
+    const slots = [...row.querySelectorAll('input[type="checkbox"]:checked')].map((x) => x.value);
+    if (!Number.isInteger(units) || units < 0 || units > 200) return toast('จำนวนยูนิตต้องเป็นจำนวนเต็ม 0–200');
+    if (!slots.length) return toast('เลือกเวลาที่ฉีดอย่างน้อย 1 ช่วงในยาแต่ละตัว');
+    const name = row.querySelector('[name="rxName"]').value.trim();
+    insulin.push({ id: row.querySelector('[name="rxId"]').value || `rx${Date.now().toString(36)}${insulin.length}`, kind: row.querySelector('[name="rxKind"]').value, ...(name ? { name } : {}), slots, units });
+  }
+  const linx = form.linx.value.trim();
+  if (linx && !/^https:\/\/.{1,500}$/.test(linx)) return toast('ลิงก์ LinX ต้องขึ้นต้นด้วย https://');
+  const cgmNew = {};
+  if (linx) cgmNew.linxUrl = linx;
+  if (form.cgmDate.value) cgmNew.enrolledAt = form.cgmDate.value;
+  cgmNew.active = form.cgmActive.value === 'true';
+  const update = {
+    programs, careTeam, metrics: newMetrics, insulin,
+    heightCm: Number(form.height.value) > 0 ? Number(form.height.value) : null,
+    phone: form.phone.value.trim().slice(0, 20),
+    updatedAt: serverTimestamp(),
+  };
+  if (programs.includes('cgm') || p.cgm) update.cgm = cgmNew;
+  const rxChanged = JSON.stringify(p.insulin || []) !== JSON.stringify(insulin);
+  try {
+    await updateDoc(doc(db, 'patients', p.id), update);
+    await addDoc(collection(db, 'nurseNotes'), { patientId: p.id, text: `แก้ไขข้อมูลคนไข้ / ค่าที่ติดตาม${rxChanged ? `\nอินซูลิน: ${insulin.map((r) => `${insulinName(r)} ${r.units} ยูนิต (${r.slots.map(slotLabel).join(', ')})`).join(' · ') || 'ไม่มี'}` : ''}`, authorUid: S.user.uid, authorName: S.staff.name || '', createdAt: serverTimestamp() });
+    toast('บันทึกแล้ว'); viewPatient(p.id);
+  } catch (err) { console.error(err); toast(errMsg(err)); }
+}
+
+// ============================================================
+// ผู้ใช้งานระบบ (Admin)
+// ============================================================
+async function viewStaff() {
+  shell('staff', `
+    <div class="page-head"><div><h1>ผู้ใช้งานระบบ</h1><span class="sub">เจ้าหน้าที่ที่เข้าหลังบ้านได้</span></div><button class="btn btn-primary" id="add">เพิ่มผู้ใช้งาน</button></div>
+    <section class="panel"><div class="table-wrap"><table><thead><tr><th>ชื่อ</th><th>บทบาท</th><th>อีเมล</th><th>LINE แจ้งเตือน</th><th>สถานะ</th><th></th></tr></thead>
+    <tbody id="sBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
+  const snap = await getDocs(collection(db, 'staff'));
+  const list = snap.docs.map((d) => ({ uid: d.id, ...d.data() })).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'th'));
+  $('#sBody').innerHTML = list.map((s) => `<tr>
+    <td><div style="font-weight:600">${esc(s.name)}</div><div class="muted small">${esc(s.title || '')}</div></td>
+    <td><span class="tag blue">${ROLE_TEXT[s.role] || s.role}</span></td><td class="muted">${esc(s.email || '')}</td>
+    <td>${s.lineUserId ? `<span class="tag normal">ผูกแล้ว</span> <span class="muted small">${esc(s.lineName || '')}</span>` : '<span class="muted">–</span>'}</td>
+    <td>${s.active ? '<span class="tag normal">ใช้งาน</span>' : '<span class="tag info">ปิดใช้งาน</span>'}</td>
+    <td style="text-align:right">${s.uid !== S.user.uid ? `<button class="btn btn-sm" data-toggle="${s.uid}" data-active="${s.active ? 'false' : 'true'}">${s.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</button>` : ''}</td></tr>`).join('');
+  $$('[data-toggle]').forEach((b) => b.addEventListener('click', async () => {
+    try { await call('setStaffActive', { uid: b.dataset.toggle, active: b.dataset.active === 'true' }); viewStaff(); } catch (err) { toast(errMsg(err)); }
+  }));
+  $('#add').addEventListener('click', async () => {
+    const { action, form } = await modal('เพิ่มผู้ใช้งาน', `
+      <div class="grid2"><label class="field">ชื่อ-นามสกุล<input name="name" required></label><label class="field">ตำแหน่ง<input name="title" placeholder="เช่น พยาบาล Tele / อายุรแพทย์"></label></div>
+      <label class="field">บทบาท<select name="role"><option value="nurse">พยาบาล</option><option value="doctor">แพทย์</option><option value="admin">ผู้ดูแลระบบ</option></select></label>
+      <label class="field">อีเมล (ใช้ login)<input name="email" type="email" required></label>
+      <label class="field">รหัสผ่านชั่วคราว (อย่างน้อย 8 ตัว)<input name="password" type="text" minlength="8" required></label>
+      <p class="muted small">แจ้งให้ผู้ใช้เปลี่ยนรหัสผ่านเองด้วยปุ่ม "ลืมรหัสผ่าน" ในหน้า login</p>`,
+    [['ยกเลิก', 'cancel'], ['สร้างบัญชี', 'ok', 'btn-primary']]);
+    if (action !== 'ok') return;
+    try {
+      await call('createStaff', { name: form.name.value, title: form.title.value, role: form.role.value, email: form.email.value, password: form.password.value });
+      toast('สร้างบัญชีแล้ว'); viewStaff();
+    } catch (err) { toast(errMsg(err)); }
+  });
+}
