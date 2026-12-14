@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL,
-} from './gas-firebase.js?v=20261214b';
+} from './gas-firebase.js?v=20261214c';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261214b';
+import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261214c';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName,
-} from './evaluate.js?v=20261214b';
+} from './evaluate.js?v=20261214c';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -48,8 +48,63 @@ const LEVEL_TEXT = { normal: 'ปกติ', warning: 'เฝ้าระวั�
 const PROGRAM_TEXT = { bp: 'ความดัน', dm: 'เบาหวาน', cgm: 'CGM', food: 'บันทึกอาหาร' };
 const slotLabel = (id) => GLUCOSE_SLOTS.find((s) => s.id === id)?.label || INSULIN_SLOTS.find((s) => s.id === id)?.label || 'ไม่ระบุ';
 const SOURCE_TEXT = { manual: 'คนไข้พิมพ์เอง', photo: 'คนไข้ถ่ายรูป', staff: 'เจ้าหน้าที่บันทึกแทน' };
-const METRIC_TEXT = { bp: 'ความดัน + ชีพจร', glucose: 'น้ำตาล', weight: 'น้ำหนัก', temp: 'อุณหภูมิ', spo2: 'ออกซิเจน', insulin: 'อินซูลิน' };
+const METRIC_TEXT = { bp: 'ความดัน', glucose: 'น้ำตาล', weight: 'น้ำหนัก', temp: 'อุณหภูมิ', spo2: 'ออกซิเจน', insulin: 'อินซูลิน' };
 const mealLabel = (id) => MEALS.find((m) => m.id === id)?.label || '';
+const PROGRAM_PICK = { bp: 'ความดัน', dm: 'เบาหวาน', cgm: 'CGM (โปรแกรมแยก)' };
+
+// ---------- ค่าที่ให้คนไข้บันทึก (รวมบันทึกอาหาร) + โปรแกรม ----------
+function metricChecksHtml(selected = [], food = false) {
+  return `<div class="checks">${METRICS.map((k) => `<label><input type="checkbox" name="metric" value="${k}" ${selected.includes(k) ? 'checked' : ''}>${METRIC_TEXT[k]}</label>`).join('')}
+    <label><input type="checkbox" name="metric" value="food" ${food ? 'checked' : ''}>บันทึกอาหาร</label></div>`;
+}
+function readMetricChecks(form) {
+  const all = $$('input[name="metric"]:checked', form).map((x) => x.value);
+  return { metrics: all.filter((x) => x !== 'food'), food: all.includes('food') };
+}
+function programChecksHtml(selected = []) {
+  return `<div class="checks">${Object.entries(PROGRAM_PICK).map(([k, l]) => `<label><input type="checkbox" name="prog" value="${k}" ${selected.includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`;
+}
+function readPrograms(form, food) {
+  const p = $$('input[name="prog"]:checked', form).map((x) => x.value).filter((x) => x !== 'food');
+  if (food) p.push('food');
+  return p;
+}
+
+// ---------- เลือกแพทย์: พิมพ์ชื่อเพื่อค้นหาแล้วเลือก (เลือกได้หลายคน) ----------
+function docChip(uid, locked) {
+  const d = S.doctors.find((x) => x.uid === uid);
+  const name = d ? d.name : uid;
+  return `<span class="dp-chip">${esc(name)}<input type="hidden" name="doc" value="${esc(uid)}">${locked ? '' : `<button type="button" data-dprm aria-label="เอา ${esc(name)} ออก">×</button>`}</span>`;
+}
+function doctorPickerHtml(selected = [], locked = []) {
+  return `<div class="doc-picker"><div class="dp-chips">${selected.map((u) => docChip(u, locked.includes(u))).join('')}</div>
+    <div class="dp-wrap"><input class="dp-input" type="text" placeholder="พิมพ์ชื่อแพทย์เพื่อค้นหา แล้วกดเลือก" autocomplete="off" aria-label="ค้นหาแพทย์" role="combobox" aria-expanded="false">
+    <ul class="dp-list" role="listbox" hidden></ul></div></div>`;
+}
+function bindDoctorPicker(root) {
+  const box = root.querySelector('.doc-picker');
+  if (!box) return;
+  const inp = box.querySelector('.dp-input'); const list = box.querySelector('.dp-list'); const chips = box.querySelector('.dp-chips');
+  const chosen = () => new Set([...box.querySelectorAll('input[name="doc"]')].map((i) => i.value));
+  const show = () => {
+    const q = inp.value.trim().toLowerCase(); const c = chosen();
+    const m = S.doctors.filter((d) => !c.has(d.uid) && (!q || String(d.name || '').toLowerCase().includes(q))).slice(0, 8);
+    list.innerHTML = m.map((d) => `<li role="option" data-uid="${esc(d.uid)}">${esc(d.name)}</li>`).join('')
+      || `<li class="dp-none">${S.doctors.length ? (c.size === S.doctors.length ? 'เลือกแพทย์ครบทุกคนแล้ว' : 'ไม่พบแพทย์ชื่อนี้') : 'ยังไม่มีบัญชีแพทย์ในระบบ'}</li>`;
+    list.hidden = false; inp.setAttribute('aria-expanded', 'true');
+  };
+  const hide = () => { list.hidden = true; inp.setAttribute('aria-expanded', 'false'); };
+  const add = (uid) => { chips.insertAdjacentHTML('beforeend', docChip(uid, false)); inp.value = ''; show(); inp.focus(); };
+  inp.addEventListener('focus', show);
+  inp.addEventListener('input', show);
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); const f = list.querySelector('[data-uid]'); if (f) add(f.dataset.uid); }
+  });
+  list.addEventListener('mousedown', (e) => { const li = e.target.closest('[data-uid]'); if (li) { e.preventDefault(); add(li.dataset.uid); } });
+  inp.addEventListener('blur', () => setTimeout(hide, 150));
+  chips.addEventListener('click', (e) => { const b = e.target.closest('[data-dprm]'); if (b) b.closest('.dp-chip').remove(); });
+}
+const readDoctors = (form) => $$('input[name="doc"]', form).map((x) => x.value);
 
 function toast(msg, ms = 2800) {
   const t = $('#toast');
@@ -117,6 +172,7 @@ onAuthStateChanged(auth, async (user) => {
   S.staff = sd.exists() ? sd.data() : { name: user.email };
   route();
   startAlertWatch();
+  startRegWatch();
 });
 
 function viewLogin() {
@@ -273,6 +329,8 @@ function playAlert(level = 'warning') {
   const t = c.currentTime + 0.05;
   if (level === 'critical') {
     [0, 0.9].forEach((r) => [0, 0.22, 0.44].forEach((d) => tone(c, 988, t + r + d, 0.16, 0.25)));
+  } else if (level === 'reg') {
+    [523, 659, 784].forEach((f, i) => tone(c, f, t + i * 0.18, 0.4, 0.15)); // คำขอลงทะเบียนใหม่: เสียงไล่ขึ้น 3 โน้ต
   } else {
     tone(c, 784, t, 0.35, 0.18); tone(c, 1047, t + 0.28, 0.5, 0.18);
   }
@@ -297,6 +355,15 @@ function drawAlertBar() {
   const a = ALERT.last;
   bar.hidden = !a && !locked;
   bar.className = `alert-bar ${a ? a.level : 'info'}`;
+  if (a && a.kind === 'reg') {
+    bar.className = 'alert-bar reg';
+    bar.innerHTML = `<span class="ab-ic">+</span><span class="grow"><b>คำขอลงทะเบียนใหม่${a.count > 1 ? ` ${a.count} รายการ` : ''}</b> · ${esc(a.name)} · รออนุมัติ</span>
+       <a class="btn btn-sm" href="#/registrations">ดูคำขอ</a><button class="btn btn-sm" id="abClose" aria-label="ปิดแถบแจ้งเตือน">ปิด</button>`;
+    document.getElementById('abClose')?.addEventListener('click', () => { ALERT.last = null; drawAlertBar(); });
+    const t0 = document.getElementById('soundToggle');
+    if (t0) { t0.textContent = ALERT.on ? 'เสียงเตือน: เปิด' : 'เสียงเตือน: ปิด'; t0.setAttribute('aria-pressed', String(ALERT.on)); }
+    return;
+  }
   bar.innerHTML = a
     ? `<span class="ab-ic">!</span><span class="grow"><b>${a.level === 'critical' ? 'ค่าวิกฤตใหม่' : 'ค่าผิดปกติใหม่'}${a.count > 1 ? ` ${a.count} รายการ` : ''}</b> · ${esc(a.name)} · ${a.text}</span>
        <a class="btn btn-sm" href="#/patient/${esc(a.pid)}">ดูคนไข้</a><button class="btn btn-sm" id="abClose" aria-label="ปิดแถบแจ้งเตือน">ปิด</button>`
@@ -335,7 +402,32 @@ function startAlertWatch() {
     (err) => console.error(err),
   );
 }
-function stopAlertWatch() { if (ALERT.unsub) ALERT.unsub(); ALERT.unsub = null; ALERT.last = null; }
+function stopAlertWatch() {
+  if (ALERT.unsub) ALERT.unsub(); ALERT.unsub = null;
+  if (ALERT.unsubReg) ALERT.unsubReg(); ALERT.unsubReg = null;
+  ALERT.last = null;
+}
+// คำขอลงทะเบียนใหม่ (เฉพาะพยาบาล/ผู้ดูแลระบบ)
+function startRegWatch() {
+  if (!isNurse()) return;
+  let seen = null;
+  ALERT.unsubReg = onSnapshot(query(collection(db, 'registrations'), where('status', '==', 'pending')), (snap) => {
+    const b = document.getElementById('regBadge');
+    if (b) { b.textContent = snap.size; b.hidden = !snap.size; }
+    const ids = snap.docs.map((d) => d.id);
+    if (!snap.size && ALERT.last?.kind === 'reg') { ALERT.last = null; drawAlertBar(); }
+    const fresh = seen === null ? [] : snap.docs.filter((d) => !seen.has(d.id));
+    seen = new Set(ids);
+    if (!fresh.length) return;
+    const r = fresh[0].data();
+    if (!ALERT.last || ALERT.last.kind === 'reg') {
+      ALERT.last = { kind: 'reg', name: `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.displayName || 'คนไข้ใหม่', count: fresh.length };
+    }
+    playAlert('reg');
+    flashTitle(fresh.length);
+    drawAlertBar();
+  }, (err) => console.error(err));
+}
 
 // ============================================================
 // ภาพรวม (พยาบาล / Admin)
@@ -466,27 +558,28 @@ async function viewRegistrations() {
 
 async function approveDialog(r) {
   await loadDoctors();
-  const docChecks = S.doctors.map((d) => `<label><input type="checkbox" name="doc" value="${esc(d.uid)}">${esc(d.name)}</label>`).join('') || '<span class="muted small">ยังไม่มีบัญชีแพทย์ในระบบ</span>';
   let av = '';
   try { const a = await getDoc(doc(db, 'avatars', r.id)); av = a.exists() ? a.data().avatar || '' : ''; } catch { /* ไม่มีรูป */ }
-  const { action, form } = await modal(`อนุมัติ ${r.firstName} ${r.lastName}`, `
+  const dlg = modal(`อนุมัติ ${r.firstName} ${r.lastName}`, `
     <div style="display:flex;gap:12px;align-items:center">${av ? `<img src="${esc(av)}" alt="รูปโปรไฟล์ที่คนไข้ส่งมา" style="width:64px;height:64px;border-radius:50%;object-fit:cover">` : ''}
       <span class="small">${esc(r.birthDate)} · ${esc(GENDER_TEXT[r.gender] || 'ไม่ระบุเพศ')} · โทร ${esc(r.phone)}</span></div>
     <label class="field">HN (เจ้าหน้าที่ใส่ ตรวจกับระบบโรงพยาบาล)<input name="hn" inputmode="numeric" maxlength="20" required value="${esc(r.hn || '')}"></label>
     <p class="muted small">ถ้า HN นี้มีในระบบแล้วและยังไม่ได้ผูก LINE ระบบจะผูกกับคนไข้เดิมให้</p>
-    <div class="field">ค่าที่ให้คนไข้บันทึก<div class="checks">${METRICS.map((k) => `<label><input type="checkbox" name="metric" value="${k}" ${['bp', 'weight'].includes(k) ? 'checked' : ''}>${METRIC_TEXT[k]}</label>`).join('')}</div></div>
-    <div class="field">โปรแกรม<div class="checks">${Object.entries(PROGRAM_TEXT).map(([k, l]) => `<label><input type="checkbox" name="prog" value="${k}" ${k === 'bp' ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <div class="field">ค่าที่ให้คนไข้บันทึก${metricChecksHtml(['bp', 'weight'], false)}</div>
+    <div class="field">โปรแกรม${programChecksHtml(['bp'])}</div>
     <label class="field">ส่วนสูง (cm) ใช้คำนวณ BMI<input name="height" inputmode="numeric" maxlength="3" value="${r.heightCm ? esc(r.heightCm) : ''}"></label>
     <p class="muted small">ยาอินซูลินที่แพทย์สั่ง ใส่ได้ในหน้าคนไข้ → แก้ไขข้อมูล</p>
-    <div class="field">แพทย์ผู้ดูแล<div class="checks">${docChecks}</div></div>
+    <div class="field">แพทย์ผู้ดูแล${doctorPickerHtml()}</div>
     <p class="muted small">เมื่ออนุมัติ คนไข้จะได้รับข้อความแจ้งใน LINE</p>`,
   [['ยกเลิก', 'cancel'], ['อนุมัติ', 'ok', 'btn-primary']]);
+  bindDoctorPicker($('#modalForm'));
+  const { action, form } = await dlg;
   if (action !== 'ok') return;
   const hn = form.hn.value.trim();
   if (!hn) { toast('กรุณาใส่ HN'); return approveDialog({ ...r }); }
-  const programs = $$('input[name="prog"]:checked', form).map((x) => x.value);
-  const metrics = $$('input[name="metric"]:checked', form).map((x) => x.value);
-  const careTeam = $$('input[name="doc"]:checked', form).map((x) => x.value);
+  const { metrics, food } = readMetricChecks(form);
+  const programs = readPrograms(form, food);
+  const careTeam = readDoctors(form);
   const ex = await getDocs(query(collection(db, 'patients'), where('hn', '==', hn), limit(1)));
   const existing = ex.empty ? null : { id: ex.docs[0].id, ...ex.docs[0].data() };
   if (existing?.lineUserId && existing.status === 'active') { toast(`HN ${hn} ผูกกับ LINE อื่นอยู่แล้ว (${fullName(existing)})`); return; }
@@ -780,10 +873,47 @@ async function loadPatientAppts(p) {
 // ============================================================
 // รายชื่อคนไข้
 // ============================================================
+// ลงทะเบียนคนไข้โดยเจ้าหน้าที่ (เช่น คนไข้ CGM ที่ใช้โปรแกรมแยก ไม่ต้องใช้แอปนี้)
+async function createPatientDialog() {
+  await loadDoctors();
+  const dlg = modal('ลงทะเบียนคนไข้ (ไม่ใช้แอป)', `
+    <p class="muted small">สำหรับคนไข้ที่ไม่ได้ใช้แอปบันทึกค่า เช่น คนไข้ CGM ที่ใช้โปรแกรมแยก ใช้ติดตามเคส นัดหมาย และบันทึกของพยาบาล ถ้าภายหลังคนไข้สมัครใช้แอปด้วย HN เดียวกัน ระบบจะผูกกับข้อมูลนี้ให้</p>
+    <div class="grid2"><label class="field">HN<input name="hn" inputmode="numeric" maxlength="20" required></label>
+      <label class="field">เบอร์โทร<input name="phone" type="tel" maxlength="20"></label></div>
+    <div class="grid2"><label class="field">ชื่อ<input name="firstName" maxlength="80" required></label>
+      <label class="field">นามสกุล<input name="lastName" maxlength="80" required></label></div>
+    <div class="grid2"><label class="field">วันเกิด<input name="birthDate" type="date"></label>
+      <label class="field">เพศ<select name="gender"><option value="">ไม่ระบุ</option><option value="male">ชาย</option><option value="female">หญิง</option></select></label></div>
+    <div class="field">โปรแกรม${programChecksHtml(['cgm'])}</div>
+    <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url"></label>
+    <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
+      <label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" maxlength="3"></label></div>
+    <div class="field">แพทย์ผู้ดูแล${doctorPickerHtml()}</div>`,
+  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+  bindDoctorPicker($('#modalForm'));
+  const { action, form } = await dlg;
+  if (action !== 'ok') return;
+  const programs = readPrograms(form, false);
+  const linx = form.linx.value.trim();
+  if (!form.hn.value.trim() || !form.firstName.value.trim() || !form.lastName.value.trim()) return toast('กรุณาใส่ HN ชื่อ และนามสกุล');
+  if (!programs.length) return toast('เลือกโปรแกรมอย่างน้อย 1 อย่าง');
+  if (linx && !/^https:\/\/.{1,500}$/.test(linx)) return toast('ลิงก์ LinX ต้องขึ้นต้นด้วย https://');
+  try {
+    const r = await call('createPatient', {
+      patient: { hn: form.hn.value.trim(), firstName: form.firstName.value.trim(), lastName: form.lastName.value.trim(), phone: form.phone.value.trim(),
+        birthDate: form.birthDate.value, gender: form.gender.value, heightCm: Number(form.height.value) || null },
+      programs, metrics: [], careTeam: readDoctors(form), cgm: { linxUrl: linx, enrolledAt: form.cgmDate.value },
+    });
+    toast('ลงทะเบียนคนไข้แล้ว');
+    location.hash = `#/patient/${r.patientId}`;
+  } catch (err) { toast(errMsg(err)); }
+}
+
 async function viewPatients() {
   shell('patients', `
     <div class="page-head"><div><h1>${isNurse() ? 'คนไข้' : 'คนไข้ของฉัน'}</h1><span class="sub" id="count"></span></div>
-      <input class="search" id="search" placeholder="ค้นหาชื่อ หรือ HN" aria-label="ค้นหาคนไข้"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input class="search" id="search" placeholder="ค้นหาชื่อ หรือ HN" aria-label="ค้นหาคนไข้">
+      ${isNurse() ? '<button class="btn btn-primary" id="addPatient">+ ลงทะเบียนคนไข้ (ไม่ใช้แอป)</button>' : ''}</div></div>
     <section class="panel"><div class="table-wrap"><table><thead><tr><th>คนไข้</th><th>โปรแกรม</th><th>ความดันล่าสุด</th><th>น้ำตาลล่าสุด</th><th>บันทึกล่าสุด</th><th>สถานะ</th></tr></thead>
     <tbody id="pBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
   let patients = [];
@@ -800,11 +930,12 @@ async function viewPatients() {
         <td>${bp ? `<span class="tag ${bp.level}">${bp.values.sys}/${bp.values.dia}</span>` : '<span class="muted">–</span>'}</td>
         <td>${g ? `<span class="tag ${g.level}">${g.values.mgdl}</span>` : '<span class="muted">–</span>'}</td>
         <td class="muted">${fmtDT(toDate(p.lastVitalAt))}</td>
-        <td>${p.status === 'active' ? '<span class="tag normal">ใช้งาน</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</td></tr>`;
+        <td>${p.status === 'active' ? '<span class="tag normal">ใช้งาน</span>' : p.source === 'staff' ? '<span class="tag blue">ติดตามทางหลังบ้าน</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</td></tr>`;
     }).join('') || '<tr><td colspan="6" class="empty">ไม่พบคนไข้</td></tr>';
     $$('tr[data-id]').forEach((tr) => tr.addEventListener('click', () => { location.hash = `#/patient/${tr.dataset.id}`; }));
   };
   draw(patients);
+  $('#addPatient')?.addEventListener('click', createPatientDialog);
   $('#search').addEventListener('input', (e) => {
     const s = e.target.value.trim().toLowerCase();
     draw(s ? patients.filter((p) => fullName(p).toLowerCase().includes(s) || String(p.hn || '').includes(s)) : patients);
@@ -871,9 +1002,9 @@ async function viewPatient(pid) {
     <div class="page-head">
       <div style="display:flex;gap:14px;align-items:flex-start"><img id="pAvatar" alt="" hidden style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none"><div><h1>${esc(fullName(p))}</h1>
         <span class="sub">HN ${esc(p.hn)} · ${esc(p.birthDate || '')}${p.gender ? ` · ${esc(GENDER_TEXT[p.gender] || '')}` : ''} · โทร ${esc(p.phone || '–')} ${p.heightCm ? `· สูง ${p.heightCm} cm` : ''}</span>
-        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${metrics.map((x) => `<span class="tag blue">${esc(METRIC_TEXT[x])}</span>`).join('')}
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${p.source === 'staff' && p.status !== 'active' ? '' : metrics.map((x) => `<span class="tag blue">${esc(METRIC_TEXT[x])}</span>`).join('')}
           ${(p.programs || []).filter((x) => x === 'food' || x === 'cgm').map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x])}</span>`).join('')}
-          ${p.status === 'active' ? '<span class="tag normal">ผูก LINE แล้ว</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</div>
+          ${p.status === 'active' ? '<span class="tag normal">ผูก LINE แล้ว</span>' : p.source === 'staff' ? '<span class="tag blue">ติดตามทางหลังบ้าน (ไม่ใช้แอป)</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</div>
         <div class="small" id="nextAppt" style="margin-top:6px"></div>
         ${RX.length ? `<div class="small" style="margin-top:6px"><b>อินซูลินที่สั่ง:</b> ${RX.map((r) => `${esc(insulinName(r))} ${r.units} ยูนิต (${esc(r.slots.map(slotLabel).join(', '))})`).join(' · ')}</div>` : ''}</div></div>
       <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1174,15 +1305,14 @@ async function editPatient(p) {
       <div class="field">เวลาที่ฉีด<div class="checks">${INSULIN_SLOTS.map((x) => `<label><input type="checkbox" name="rxSlot${i}" value="${x.id}" ${(r.slots || []).includes(x.id) ? 'checked' : ''}>${esc(x.label)}</label>`).join('')}</div></div>
       <input type="hidden" name="rxId" value="${esc(r.id || '')}"><button type="button" class="btn btn-sm" data-delrow>ลบยานี้</button></div>`;
   const dlg = modal(`แก้ไขข้อมูล ${fullName(p)}`, `
-    <div class="field">ค่าที่ให้คนไข้บันทึก<div class="checks">${METRICS.map((k) => `<label><input type="checkbox" name="metric" value="${k}" ${metrics.includes(k) ? 'checked' : ''}>${METRIC_TEXT[k]}</label>`).join('')}</div></div>
-    <div class="field">โปรแกรม<div class="checks">${Object.entries(PROGRAM_TEXT).map(([k, l]) => `<label><input type="checkbox" name="prog" value="${k}" ${(p.programs || []).includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <div class="field">ค่าที่ให้คนไข้บันทึก${metricChecksHtml(metrics, (p.programs || []).includes('food'))}</div>
+    <div class="field">โปรแกรม${programChecksHtml(p.programs || [])}</div>
     <div class="field">ยาอินซูลินที่แพทย์สั่ง <span class="muted small">(คนไข้เลือกจากรายการนี้ ถ้าฉีดไม่ตรง ระบบแจ้งพยาบาลทุกครั้ง)</span></div>
     <div id="rxRows">${(p.insulin || []).map((r, i) => rxRow(r, i)).join('')}</div>
     <button type="button" class="btn btn-sm" id="addRx" style="align-self:flex-start">+ เพิ่มยาอินซูลิน</button>
     <div class="grid2"><label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" value="${esc(p.heightCm || '')}"></label>
       <label class="field">เบอร์โทร<input name="phone" value="${esc(p.phone || '')}"></label></div>
-    <div class="field">แพทย์ผู้ดูแล${canRemove ? '' : ' <span class="muted small">(เพิ่มได้ เอาออกได้เฉพาะผู้ดูแลระบบ)</span>'}<div class="checks">
-      ${S.doctors.map((d) => `<label><input type="checkbox" name="doc" value="${esc(d.uid)}" ${team.has(d.uid) ? 'checked' : ''} ${team.has(d.uid) && !canRemove ? 'disabled' : ''}>${esc(d.name)}</label>`).join('') || '<span class="muted small">ยังไม่มีบัญชีแพทย์</span>'}</div></div>
+    <div class="field">แพทย์ผู้ดูแล${canRemove ? '' : ' <span class="muted small">(เพิ่มได้ เอาออกได้เฉพาะผู้ดูแลระบบ)</span>'}${doctorPickerHtml([...team], canRemove ? [] : [...team])}</div>
     <div class="field">CGM (ข้อมูลอยู่ในระบบ LinX)</div>
     <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url" value="${esc(cgm.linxUrl || '')}"></label>
     <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${esc(cgm.enrolledAt || '')}"></label>
@@ -1192,12 +1322,13 @@ async function editPatient(p) {
   const bindDel = () => $$('[data-delrow]').forEach((b) => { b.onclick = () => b.closest('[data-row]').remove(); });
   bindDel();
   $('#addRx').addEventListener('click', () => { $('#rxRows').insertAdjacentHTML('beforeend', rxRow({}, rowN++)); bindDel(); });
+  bindDoctorPicker($('#modalForm'));
   const { action, form } = await dlg;
   if (action !== 'ok') return;
 
-  const programs = $$('input[name="prog"]:checked', form).map((x) => x.value);
-  const newMetrics = $$('input[name="metric"]:checked', form).map((x) => x.value);
-  const picked = $$('input[name="doc"]:checked', form).map((x) => x.value);
+  const { metrics: newMetrics, food } = readMetricChecks(form);
+  const programs = readPrograms(form, food);
+  const picked = readDoctors(form);
   const careTeam = canRemove ? picked : [...new Set([...(p.careTeam || []), ...picked])];
   const insulin = [];
   for (const row of $$('[data-row]', form)) {

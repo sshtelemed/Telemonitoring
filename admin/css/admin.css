@@ -208,3 +208,19 @@ tr.row-warn td { background: #FFFBF4; }
 @keyframes abPulse { 50% { box-shadow: 0 0 0 4px rgba(192,58,58,.25); } }
 @media (prefers-reduced-motion: reduce) { .alert-bar.critical { animation: none; } }
 @media print { .alert-bar { display: none !important; } }
+.alert-bar.reg { background: #EEF6EA; border: 1px solid #A9D49A; color: #2F5A22; }
+.alert-bar.reg .ab-ic { background: #3A8F2C; }
+
+/* เลือกแพทย์แบบพิมพ์ค้นหา */
+.doc-picker { display: flex; flex-direction: column; gap: 8px; }
+.dp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.dp-chips:empty { display: none; }
+.dp-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 12px; border-radius: 999px; background: #EAF4FE; color: #1D4F8C; font-size: 14px; font-weight: 600; }
+.dp-chip button { width: 26px; height: 26px; border: 0; border-radius: 13px; background: transparent; color: inherit; font-size: 17px; line-height: 1; cursor: pointer; }
+.dp-chip button:hover { background: rgba(29,79,140,.12); }
+.dp-wrap { position: relative; }
+.dp-input { width: 100%; }
+.dp-list { position: static; margin: 4px 0 0; padding: 4px; list-style: none; background: #fff; border: 1px solid #DCDFE6; border-radius: 10px; box-shadow: 0 10px 24px rgba(0,0,0,.12); max-height: 240px; overflow: auto; }
+.dp-list li { padding: 10px 12px; border-radius: 8px; font-size: 14px; cursor: pointer; }
+.dp-list li[data-uid]:hover, .dp-list li[data-uid]:first-child { background: #F2F7FD; }
+.dp-list .dp-none { color: #6B7280; cursor: default; }
