@@ -16,10 +16,10 @@ export const DEFAULT_THRESHOLDS = {
   },
   pulse: { low: 50, high: 110, critLow: 40, critHigh: 130 },
   glucose: {
-    preLow: 80, preHigh: 130,           // ก่อนอาหาร
-    postHigh: 180,                      // หลังอาหาร 2 ชม.
-    bedLow: 90, bedHigh: 150,           // ก่อนนอน
-    otherHigh: 180,                     // กลางดึก / มีอาการ / อื่นๆ
+    preLow: 80, preHigh: 100,           // ก่อนอาหาร (เกิน 100 = เกินเกณฑ์)
+    postHigh: 100,                      // หลังอาหาร 2 ชม. (เกิน 100 = เกินเกณฑ์ ปรับรายคนได้)
+    bedLow: 90, bedHigh: 100,           // ก่อนนอน
+    otherHigh: 100,                     // กลางดึก / มีอาการ / อื่นๆ
     critLow: 70, critHigh: 250,         // วิกฤต ทุกช่วงเวลา
   },
   temp: { feverWarn: 37.5, feverCrit: 39.0, lowWarn: 35.5, lowCrit: 35.0 },
@@ -36,10 +36,22 @@ export const VITAL_TYPES = {
   temp:    { label: 'อุณหภูมิ',           unit: '°C' },
   spo2:    { label: 'ออกซิเจนปลายนิ้ว',   unit: '%' },
   insulin: { label: 'อินซูลิน',           unit: 'ยูนิต' },
+  rash:    { label: 'ผื่น',                unit: '' },
+  wound:   { label: 'แผล',                 unit: '' },
+  stool:   { label: 'การขับถ่าย',           unit: 'ครั้ง/วัน' },
+};
+
+// ติดตามอาการพร้อมรูปถ่าย (ผื่น แผล ถ่ายเหลว)
+export const SYMPTOM_TYPES = ['rash', 'wound', 'stool'];
+export const SYMPTOM_OPTS = {
+  status: { better: 'ดีขึ้น', same: 'เท่าเดิม', worse: 'แย่ลง' },
+  itch: { none: 'ไม่คัน', mild: 'คันเล็กน้อย', severe: 'คันมาก' },
+  discharge: { none: 'ไม่มีสิ่งคัดหลั่ง', clear: 'มีน้ำใส', pus: 'มีหนอง', blood: 'มีเลือดซึม' },
+  form: { formed: 'เป็นก้อน', loose: 'เละ', watery: 'เหลวเป็นน้ำ' },
 };
 
 // ค่าที่เปิดให้คนไข้บันทึกได้ (patients.metrics) — อาหารใช้โปรแกรม food แยก
-export const METRICS = ['bp', 'glucose', 'weight', 'temp', 'spo2', 'insulin'];
+export const METRICS = ['bp', 'glucose', 'weight', 'temp', 'spo2', 'insulin', 'rash', 'wound', 'stool'];
 
 export const GLUCOSE_SLOTS = [
   { id: 'pre_breakfast',  label: 'ก่อนอาหารเช้า',    meal: 'breakfast', phase: 'pre' },
@@ -150,14 +162,14 @@ export function evaluateVital(vital, customThresholds, ctx) {
     else if (g > t.glucose.critHigh) flag('critical', 'น้ำตาลสูงมาก');
     else if (phase === 'pre') {
       if (g < t.glucose.preLow) flag('warning', 'น้ำตาลต่ำกว่าเป้า');
-      else if (g > t.glucose.preHigh) flag('warning', 'น้ำตาลสูงกว่าเป้า');
+      else if (g > t.glucose.preHigh) flag('warning', 'น้ำตาลเกินเกณฑ์');
     } else if (phase === 'post') {
-      if (g > t.glucose.postHigh) flag('warning', 'น้ำตาลหลังอาหารสูงกว่าเป้า');
+      if (g > t.glucose.postHigh) flag('warning', 'น้ำตาลหลังอาหารเกินเกณฑ์');
     } else if (phase === 'bed') {
       if (g < t.glucose.bedLow) flag('warning', 'น้ำตาลก่อนนอนต่ำกว่าเป้า');
-      else if (g > t.glucose.bedHigh) flag('warning', 'น้ำตาลก่อนนอนสูงกว่าเป้า');
+      else if (g > t.glucose.bedHigh) flag('warning', 'น้ำตาลก่อนนอนเกินเกณฑ์');
     } else if (g > t.glucose.otherHigh) {
-      flag('warning', 'น้ำตาลสูงกว่าเป้า');
+      flag('warning', 'น้ำตาลเกินเกณฑ์');
     }
   }
 
@@ -187,6 +199,19 @@ export function evaluateVital(vital, customThresholds, ctx) {
         flag('warning', 'ฉีดคนละเวลากับที่แพทย์สั่ง');
       }
     }
+  }
+
+  if (vital.type === 'stool') {
+    if (v.blood) flag('critical', 'ถ่ายมีเลือดปน');
+    else if (v.count >= 6) flag('critical', 'ถ่ายเหลว 6 ครั้งขึ้นไปต่อวัน');
+    else if (v.form === 'watery' && v.count >= 3) flag('warning', 'ถ่ายเหลวบ่อย');
+  }
+  if (vital.type === 'rash' || vital.type === 'wound') {
+    if (v.status === 'worse') flag('warning', vital.type === 'rash' ? 'ผื่นแย่ลง' : 'แผลแย่ลง');
+    if (v.itch === 'severe') flag('warning', 'คันมาก');
+    if (v.discharge === 'pus') flag('warning', 'แผลมีหนอง');
+    if (v.discharge === 'blood') flag('warning', 'แผลมีเลือดซึม');
+    if (typeof v.pain === 'number' && v.pain >= 7) flag('warning', `ปวดมาก (${v.pain}/10)`);
   }
 
   return { level, reasons };

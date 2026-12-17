@@ -6,14 +6,14 @@ import {
   initializeApp, getAuth, signInWithCustomToken,
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
-  getStorage, ref as sRef, uploadBytes, getDownloadURL,
-} from './gas-firebase.js?v=20261214c';
+  getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth,
+} from './gas-firebase.js?v=20261217a';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261214c';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261217a';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
-  GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES,
-} from './evaluate.js?v=20261214c';
+  GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
+} from './evaluate.js?v=20261217a';
 
 const APP_NAME = 'Telemonitoring';
 const fbApp = initializeApp(firebaseConfig);
@@ -62,6 +62,16 @@ function toast(msg, ms = 2800) {
 function render(html) {
   $app.innerHTML = html;
   window.scrollTo(0, 0);
+  hideSplash();
+}
+
+// หน้าเปิดแอป: แสดงอย่างน้อย 0.5 วินาทีนับจากเปิดหน้า แล้วค่อยจางหายเมื่อหน้าแรกพร้อม
+function hideSplash() {
+  const el = document.getElementById('splash');
+  if (!el || el.dataset.out) return;
+  el.dataset.out = '1';
+  const wait = Math.max(0, 500 - performance.now());
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 380); }, wait);
 }
 
 function screenMessage(title, text, extra = '') {
@@ -82,6 +92,9 @@ function vitalText(v) {
     case 'temp': return `อุณหภูมิ <b>${x.c}</b> °C`;
     case 'spo2': return `ออกซิเจน <b>${x.pct}</b> %${x.pulse ? ` · ชีพจร <b>${x.pulse}</b> ครั้ง/นาที` : ''}`;
     case 'insulin': return x.missed ? `อินซูลิน${esc(slotLabel(v.context))} <b>ไม่ได้ฉีด</b>` : `อินซูลิน <b>${x.units}</b> ยูนิต · ${esc(slotLabel(v.context))}`;
+    case 'stool': return `ขับถ่าย <b>${x.count}</b> ครั้ง/วัน · ${esc(SYMPTOM_OPTS.form[x.form] || '')}${x.blood ? ' · <b>มีเลือดปน</b>' : ''}`;
+    case 'rash': return `ผื่น <b>${esc(SYMPTOM_OPTS.status[x.status] || '')}</b>${x.itch ? ` · ${esc(SYMPTOM_OPTS.itch[x.itch])}` : ''}`;
+    case 'wound': return `แผล <b>${esc(SYMPTOM_OPTS.status[x.status] || '')}</b>${x.discharge ? ` · ${esc(SYMPTOM_OPTS.discharge[x.discharge])}` : ''}${typeof x.pain === 'number' ? ` · ปวด ${x.pain}/10` : ''}`;
     default: return '';
   }
 }
@@ -96,6 +109,10 @@ const ICON = {
   back: (c = '#303133') => svg('<path d="M15 5l-7 7 7 7"/>', c),
   home: (c) => svg('<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>', c),
   trend: (c) => svg('<path d="M3 17l5-6 4 3 5-7 4 4"/><path d="M3 21h18"/>', c),
+  rash: (c) => svg('<circle cx="8" cy="8" r="1.6"/><circle cx="15" cy="7" r="1.2"/><circle cx="11" cy="13" r="1.8"/><circle cx="17" cy="14" r="1.3"/><circle cx="7" cy="17" r="1.2"/><circle cx="14" cy="19" r="1"/>', c, 22, 2),
+  wound: (c) => svg('<rect x="3" y="8.5" width="18" height="7" rx="3.5" transform="rotate(-35 12 12)"/><path d="M10.5 10.5h.01M13.5 13.5h.01M10.5 13.5h.01M13.5 10.5h.01"/>', c, 22, 2),
+  stool: (c) => svg('<path d="M12 3c3.5 4.5 6 7.7 6 10.7a6 6 0 0 1-12 0C6 10.7 8.5 7.5 12 3z"/><path d="M9.5 14.5c.6 1.2 1.5 1.8 2.5 1.8"/>', c, 22, 2),
+  report: (c) => svg('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>', c),
   chat: (c) => svg('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>', c),
   heart: (c) => svg('<path d="M20.8 8.6a5 5 0 0 0-8.8-3.2 5 5 0 0 0-8.8 3.2c0 5.4 8.8 10.4 8.8 10.4s8.8-5 8.8-10.4z"/>', c, 20),
   drop: (c) => svg('<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>', c, 20),
@@ -113,19 +130,24 @@ const ICON = {
 
 const METRIC_UI = {
   bp: { label: 'ความดัน', icon: ICON.heart, color: '#D9534F', cls: 't-red', view: 'bp' },
-  glucose: { label: 'น้ำตาล', icon: ICON.drop, color: '#00609A', cls: 't-aqua', view: 'glucose' },
+  glucose: { label: 'น้ำตาล', icon: ICON.drop, color: '#1B5E8F', cls: 't-aqua', view: 'glucose' },
   weight: { label: 'น้ำหนัก', icon: ICON.scale, color: '#3E6BC9', cls: 't-blue', view: 'weight' },
   temp: { label: 'อุณหภูมิ', icon: ICON.thermo, color: '#C9701A', cls: 't-orange', view: 'temp' },
   spo2: { label: 'ออกซิเจน', icon: ICON.o2, color: '#3E6BC9', cls: 't-blue', view: 'spo2' },
   insulin: { label: 'อินซูลิน', icon: ICON.syringe, color: '#6A55C2', cls: 't-purple', view: 'insulin' },
+  rash: { label: 'ผื่น', icon: ICON.rash, color: '#C2417A', cls: 't-pink', view: 'rash' },
+  wound: { label: 'แผล', icon: ICON.wound, color: '#B4572E', cls: 't-orange', view: 'wound' },
+  stool: { label: 'ขับถ่าย', icon: ICON.stool, color: '#7A6A3A', cls: 't-sand', view: 'stool' },
 };
 
 function navHtml(active) {
-  const item = (id, label, icon) => `<button data-nav="${id}" ${active === id ? 'aria-current="page"' : ''}>${icon(active === id ? '#00609A' : '#55687A')}${label}</button>`;
+  const item = (id, label, icon) => `<button data-nav="${id}" ${active === id ? 'aria-current="page"' : ''}>${icon(active === id ? '#1B5E8F' : '#55687A')}<span>${label}</span></button>`;
   return `<nav class="nav" aria-label="เมนูหลัก"><div class="inner">
-    ${item('home', 'วันนี้', ICON.home)}
     ${item('trend', 'แนวโน้ม', ICON.trend)}
-    ${item('chat', 'ข้อความถึงพยาบาล', ICON.chat)}
+    ${item('export', 'รายงานผล', ICON.report)}
+    <button data-nav="home" class="nav-home" ${active === 'home' ? 'aria-current="page"' : ''} aria-label="หน้าแรก"><span class="nav-home-ic">${ICON.home('#FFFFFF')}</span><span>หน้าแรก</span></button>
+    ${item('appts', 'นัดหมาย', ICON.cal)}
+    ${item('chat', 'ข้อความ', ICON.chat)}
   </div></nav>`;
 }
 
@@ -169,19 +191,76 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   if (params.get('staff')) return staffLink(params.get('staff'));
 
+  // เปิดแอปเร็ว: ถ้าเคยเข้าใช้ในเครื่องนี้ไม่เกิน 5 ชม. แสดงหน้าแรกทันที แล้วค่อยตรวจกับเซิร์ฟเวอร์เบื้องหลัง
+  let sub = '';
+  try { sub = liff.getDecodedIDToken()?.sub || ''; } catch { sub = ''; }
+  const cached = readBoot(sub);
+  if (cached) {
+    try {
+      await applyAuth(cached, params, true);
+      authFresh(params, sub).catch(() => {});
+      return;
+    } catch (err) { console.warn('fast boot skipped', err); }
+  }
   try {
-    const res = await httpsCallable(fns, 'lineAuth')({ idToken: liff.getIDToken() });
-    const { token, state: regState, displayName, patientId, ocr, patient, avatar } = res.data;
-    state.avatar = avatar || '';
-    const cred = await signInWithCustomToken(auth, token);
-    state.uid = cred.user.uid;
-    state.name = displayName || '';
-    state.ocr = !!ocr;
-    if (regState === 'active') {
-      state.patientId = patientId;
-      if (patient) state.patient = patient; else await loadPatient();
-      go(params.get('view') === 'export' ? 'export' : 'home');
-    } else if (regState === 'pending') {
+    await authFresh(params, sub, true);
+  } catch (err) {
+    console.error(err);
+    screenMessage('เชื่อมต่อไม่สำเร็จ', 'กรุณาปิดแล้วเปิดใหม่อีกครั้ง หากยังไม่ได้ ติดต่อพยาบาล Tele ค่ะ');
+  }
+}
+
+const BOOT_KEY = 'tm-boot-v1';
+const BOOT_TTL = 5 * 3600 * 1000;
+function readBoot(sub) {
+  try {
+    const c = JSON.parse(localStorage.getItem(BOOT_KEY) || 'null');
+    if (c && sub && c.sub === sub && c.data?.state === 'active' && Date.now() - c.at < BOOT_TTL) return c.data;
+  } catch { /* ignore */ }
+  return null;
+}
+function saveBoot(sub, data) {
+  try {
+    if (sub && data?.state === 'active') localStorage.setItem(BOOT_KEY, JSON.stringify({ sub, at: Date.now(), data }));
+    else localStorage.removeItem(BOOT_KEY);
+  } catch { /* ignore */ }
+}
+
+/** ขอ session ใหม่จากเซิร์ฟเวอร์ (first = ยังไม่มีหน้าใดแสดง) */
+async function authFresh(params, sub, first = false) {
+  const res = await httpsCallable(fns, 'lineAuth')({ idToken: liff.getIDToken() });
+  const data = res.data;
+  saveBoot(sub, data);
+  const wasActive = !!state.patientId;
+  if (!first && wasActive && data.state === 'active' && data.patientId === state.patientId) {
+    // อัปเดต session/ข้อมูลเบื้องหลัง ไม่เปลี่ยนหน้าที่คนไข้กำลังใช้อยู่
+    await signInWithCustomToken(auth, data.token);
+    state.avatar = data.avatar || state.avatar;
+    if (data.patient) state.patient = data.patient;
+    state.ocr = !!data.ocr;
+    if (state.view === 'home' && !document.querySelector('.save-state.saving')) viewHome();
+    return;
+  }
+  await applyAuth(data, params, false);
+}
+
+async function applyAuth(data, params, fromCache) {
+  const { token, state: regState, displayName, patientId, ocr, patient, avatar } = data;
+  restoreLineAuth(data);
+  state.avatar = avatar || '';
+  const cred = await signInWithCustomToken(auth, token);
+  state.uid = cred.user.uid;
+  state.name = displayName || '';
+  state.ocr = !!ocr;
+  if (regState === 'active') {
+    state.patientId = patientId;
+    if (patient) state.patient = patient; else await loadPatient();
+    go(params.get('view') === 'export' ? 'export' : 'home');
+  } else if (fromCache) {
+    throw new Error('cache not active');
+  } else {
+    state.patientId = null;
+    if (regState === 'pending') {
       viewPending();
     } else if (regState === 'rejected') {
       screenMessage('ยังลงทะเบียนไม่สำเร็จ', 'กรุณาติดต่อพยาบาล Tele เพื่อตรวจสอบข้อมูลอีกครั้งค่ะ',
@@ -190,9 +269,6 @@ async function boot() {
     } else {
       viewRegister();
     }
-  } catch (err) {
-    console.error(err);
-    screenMessage('เชื่อมต่อไม่สำเร็จ', 'กรุณาปิดแล้วเปิดใหม่อีกครั้ง หากยังไม่ได้ ติดต่อพยาบาล Tele ค่ะ');
   }
 }
 
@@ -206,6 +282,7 @@ function go(view) {
   const views = {
     home: viewHome, bp: () => viewMeasure('bp'), weight: () => viewMeasure('weight'), temp: () => viewMeasure('temp'),
     spo2: () => viewMeasure('spo2'), glucose: viewGlucose, insulin: viewInsulin, food: viewFood, trend: viewTrend, export: viewExport,
+    appts: viewAppts, rash: () => viewSymptom('rash'), wound: () => viewSymptom('wound'), stool: () => viewSymptom('stool'),
   };
   (views[view] || viewHome)();
 }
@@ -236,7 +313,7 @@ function viewRegister() {
   <header class="reg-head"><h1>ลงทะเบียนใช้งาน</h1><p>${APP_NAME}${HOSPITAL_NAME ? ' · ' + esc(HOSPITAL_NAME) : ''}</p></header>
   <main class="content no-nav">
     <label class="avatar-pick">
-      <span class="avatar big" id="avPrev">${ICON.user('#8BCDE3')}</span>
+      <span class="avatar big" id="avPrev">${ICON.user('#8CC6E6')}</span>
       <span class="badge">${ICON.camera('#FFFFFF', 18)}</span>
       <input type="file" id="avFile" accept="image/*" class="vh" aria-label="เพิ่มรูปโปรไฟล์">
       <span class="link">เพิ่มรูปโปรไฟล์ (ไม่บังคับ)</span>
@@ -248,10 +325,9 @@ function viewRegister() {
       </div>
       <label class="field">เบอร์โทรศัพท์<input name="phone" type="tel" inputmode="tel" required maxlength="20" autocomplete="tel" placeholder="08X-XXX-XXXX"></label>
       <div class="field" role="radiogroup" aria-label="เพศ">เพศ
-        <div class="three-choice">
+        <div class="choice-row">
           <button type="button" class="choice" data-g="male" aria-checked="false" role="radio">ชาย</button>
           <button type="button" class="choice" data-g="female" aria-checked="false" role="radio">หญิง</button>
-          <button type="button" class="choice" data-g="other" aria-checked="false" role="radio">ไม่ระบุ</button>
         </div>
       </div>
       <div class="two">
@@ -284,6 +360,7 @@ function viewRegister() {
     const f = $('#reg');
     const data = Object.fromEntries(new FormData(f).entries());
     if (!data.firstName || !data.lastName || !data.birthDate || !data.phone) return toast('กรุณากรอกข้อมูลให้ครบ');
+    if (!gender) return toast('กรุณาเลือกเพศ');
     const h = data.heightCm ? Number(data.heightCm) : null;
     if (h !== null && !(h >= 50 && h <= 250)) return toast('กรุณาตรวจสอบส่วนสูง (50–250 cm)');
     if (!f.consent.checked) return toast('กรุณากดยินยอมก่อนส่งข้อมูล');
@@ -368,9 +445,10 @@ function prefillBanner(p) {
     <span>กรุณาตรวจว่าตัวเลขตรงกับหน้าจอเครื่อง ถ้าไม่ตรงแก้ได้เลยก่อนกดบันทึก</span></div></section>`;
 }
 
+const noteField = () => '<label class="field">หมายเหตุ / อาการที่อยากแจ้ง (ถ้ามี)<textarea id="note" maxlength="300" rows="2" placeholder="เช่น เวียนหัว ปวดศีรษะ ลืมทานยา"></textarea></label>';
 const SCAN_SUB = { bp: 'ระบบอ่านค่าตัวบน ตัวล่าง และชีพจรให้', glucose: 'ระบบอ่านค่าน้ำตาลให้', weight: 'ระบบอ่านน้ำหนักให้', temp: 'ระบบอ่านอุณหภูมิให้', spo2: 'ระบบอ่านค่าออกซิเจนและชีพจรให้' };
 const scanButton = (kind) => (state.ocr
-  ? `<label class="scan-card"><span class="ic">${ICON.camera('#FFFFFF', 28)}</span><span><b>ถ่ายรูปหน้าจอเครื่องวัด</b><small>${esc(SCAN_SUB[kind] || 'ระบบอ่านตัวเลขให้')}</small></span>${scanInput(kind)}</label>` : '');
+  ? `<label class="scan-card"><span class="ic">${ICON.camera('#FFFFFF', 28)}</span><span><b>ถ่ายรูปหน้าจออุปกรณ์</b><small>${esc(SCAN_SUB[kind] || 'ระบบอ่านตัวเลขให้')}</small></span>${scanInput(kind)}</label>` : '');
 
 // ============================================================
 // วันนี้
@@ -379,11 +457,12 @@ async function viewHome() {
   const p = state.patient || {};
   const L = p.latest || {};
   const metrics = myMetrics();
-  const tile = (cls, label, num, unit, lv) => `<div class="tile ${cls}${lv && lv !== 'normal' ? ' lv-' + lv : ''}"><span class="label">${label}${lv && lv !== 'normal' ? ` · <b>${LEVEL_SHORT[lv]}</b>` : ''}</span><span class="num">${num} <small>${unit}</small></span></div>`;
+  // ค่าผิดปกติแสดงทั้งกล่องเป็นสีของระดับ (เฝ้าระวัง = ส้ม · วิกฤต = แดง)
+  const tile = (cls, label, num, unit, lv) => `<div class="tile ${lv === 'critical' ? 't-crit' : lv === 'warning' ? 't-warn' : cls}"><span class="label">${label}${lv && lv !== 'normal' ? ` · <b>${LEVEL_SHORT[lv]}</b>` : ''}</span><span class="num">${num} <small>${unit}</small></span></div>`;
   const tiles = [];
   if (L.bp) tiles.push(tile('t-blue', 'ความดัน', `${L.bp.values.sys}/${L.bp.values.dia}`, 'mmHg', L.bp.level));
-  if (L.bp?.values?.pulse) tiles.push(tile('t-orange', 'ชีพจร', L.bp.values.pulse, 'ครั้ง/นาที'));
-  if (L.glucose) tiles.push(tile('t-green', `น้ำตาล${esc(slotLabel(L.glucose.context))}`, L.glucose.values.mgdl, 'mg/dL', L.glucose.level));
+  if (L.bp?.values?.pulse) tiles.push(tile('t-blue', 'ชีพจร', L.bp.values.pulse, 'ครั้ง/นาที'));
+  if (L.glucose) tiles.push(tile('t-aqua', `น้ำตาล${esc(slotLabel(L.glucose.context))}`, L.glucose.values.mgdl, 'mg/dL', L.glucose.level));
   if (L.spo2) tiles.push(tile('t-blue', 'ออกซิเจนปลายนิ้ว', L.spo2.values.pct, '%', L.spo2.level));
   if (L.temp) tiles.push(tile('t-orange', 'อุณหภูมิ', L.temp.values.c, '°C', L.temp.level));
   if (L.weight) {
@@ -401,9 +480,9 @@ async function viewHome() {
     <h1>สวัสดีค่ะ ${esc(p.firstName ? `คุณ${p.firstName}` : state.name)}</h1></div>
     <span class="avatar">${state.avatar ? `<img src="${esc(state.avatar)}" alt="">` : initials}</span></header>
   <main class="content">
-    ${canScan ? `<label class="scan-hero"><span class="ic">${ICON.scan('#FFFFFF', 26)}</span><span><b>ถ่ายรูปเครื่องวัด</b><small>ระบบอ่านตัวเลขให้ · ความดัน น้ำตาล ออกซิเจน อุณหภูมิ น้ำหนัก</small></span>${scanInput('auto')}</label>` : ''}
+    ${canScan ? `<label class="scan-hero"><span class="ic">${ICON.scan('#FFFFFF', 26)}</span><span><b>ถ่ายรูปอุปกรณ์</b></span>${scanInput('auto')}</label>` : ''}
     <section class="panel">
-      <div class="panel-title"><h2>${canScan ? 'หรือพิมพ์ตัวเลขเอง' : 'บันทึกค่าวันนี้'}</h2></div>
+      <div class="panel-title"><h2>บันทึกค่า</h2></div>
       <div class="action-grid">${actions.map(([id, label, ic, cls]) =>
         `<button class="action-tile" data-go="${id}"><span class="ic ${cls}">${ic}</span>${label}</button>`).join('')}</div>
     </section>
@@ -492,29 +571,26 @@ function num(id, min, max, label, optional = false) {
   return Math.round(n * 10) / 10;
 }
 
-async function saveVitals(entries, btn, source = 'manual') {
+/**
+ * บันทึกแบบเร็ว: แสดงผลประเมินทันที (คำนวณในเครื่อง) แล้วส่งข้อมูลไปเซิร์ฟเวอร์เบื้องหลัง
+ * ระหว่างส่งจะมีป้าย "กำลังบันทึก…" ถ้าส่งไม่สำเร็จ ให้กดลองใหม่ได้โดยไม่ต้องกรอกซ้ำ
+ */
+async function saveVitals(entries, btn, source = 'manual', extra = {}) {
+  let takenAt;
+  try { takenAt = readTakenAt(); } catch (err) { toast(err.message); return; }
   btn.disabled = true;
-  try {
-    const takenAt = readTakenAt();
-    for (const e of entries) {
-      await addDoc(collection(db, 'vitals'), {
-        patientId: state.patientId,
-        type: e.type,
-        values: e.values,
-        ...(e.context ? { context: e.context } : {}),
-        takenAt: Timestamp.fromDate(takenAt),
-        source,
-        createdAt: serverTimestamp(),
-        enteredBy: state.uid,
-      });
-    }
-    loadPatient().catch(() => {});
-    showResult(entries.map((e) => ({ ...e, takenAt })), source);
-  } catch (err) {
-    console.error(err);
-    toast(/^(กรุณา|เวลา|บันทึก|ค่าที่)/.test(err.message || '') ? err.message : 'บันทึกไม่สำเร็จ กรุณาลองใหม่');
-    btn.disabled = false;
-  }
+  const note = ($('#note')?.value || '').trim().slice(0, 300);
+  const docs = entries.map((e) => ({
+    patientId: state.patientId, type: e.type, values: e.values,
+    ...(e.context ? { context: e.context } : {}),
+    ...(note ? { note } : {}),
+    ...(extra.photoPath ? { photoPath: extra.photoPath } : {}),
+    takenAt: Timestamp.fromDate(takenAt), source, createdAt: serverTimestamp(), enteredBy: state.uid,
+  }));
+  const send = () => (extra.before ? extra.before() : Promise.resolve())
+    .then(() => Promise.all(docs.map((d) => addDoc(collection(db, 'vitals'), d))))
+    .then((r) => { loadPatient().catch(() => {}); return r; });
+  showResult(entries.map((e) => ({ ...e, takenAt, note })), source, send);
 }
 
 // ส่งค่าที่ผิดปกติเข้าแชท LINE OA (ส่งในนามคนไข้ พยาบาลเห็นใน LINE OA Manager — ไม่เสียโควตาข้อความ)
@@ -530,6 +606,7 @@ function vitalLines(v) {
     case 'temp': return [['อุณหภูมิ', `${x.c} °C`]];
     case 'spo2': return [['ออกซิเจน', `${x.pct} %`], ...(x.pulse ? [['ชีพจร', `${x.pulse} ครั้ง/นาที`]] : [])];
     case 'insulin': return [[`อินซูลิน${slot}`, x.missed ? 'ไม่ได้ฉีด' : `${x.units} ยูนิต`]];
+    case 'stool': case 'rash': case 'wound': return [[VITAL_TYPES[v.type].label, vitalPlain(v).replace(/^(ขับถ่าย|ผื่น|แผล) /, '')]];
     default: return [];
   }
 }
@@ -544,11 +621,12 @@ function chatTextFor(results) {
     ...vitalLines(r).map(([k, v]) => `${k} : ${v}`),
     ...(r.level !== 'normal' && r.reasons?.length ? [`ผลประเมิน : ${r.reasons.join(', ')}`] : []),
   ].join('\n'));
+  const note = results.find((r) => r.note)?.note;
   return [
     chatTag(), head,
     `ชื่อ : ${`${p.firstName || ''} ${p.lastName || ''}`.trim() || state.name}`,
     ...(p.hn ? [`HN : ${p.hn}`] : []),
-    line, blocks.join('\n\n'), line,
+    line, blocks.join('\n\n'), ...(note ? [`หมายเหตุ : ${note}`] : []), line,
     `วัดเมื่อ : ${when}`,
   ].join('\n');
 }
@@ -565,48 +643,71 @@ async function sendToChat(text) {
   return 'manual';
 }
 
-async function showResult(entries, source) {
+async function showResult(entries, source, send) {
   const thresholds = state.patient?.thresholds;
   const ctx = { insulin: rxList() };
   const results = entries.map((e) => ({ ...e, ...evaluateVital(e, thresholds, ctx) }));
   const order = { normal: 0, warning: 1, critical: 2 };
   const top = results.reduce((a, b) => (order[b.level] > order[a.level] ? b : a), results[0]);
   const x = top.values;
-  const [main, unit] = {
+  const sym = SYMPTOM_TYPES.includes(top.type);
+  const [main, unit] = sym ? [VITAL_TYPES[top.type].label, vitalPlain(top).replace(/^(ขับถ่าย|ผื่น|แผล) /, '')] : {
     bp: [`${x.sys}/${x.dia}`, `mmHg · ชีพจร ${x.pulse} ครั้ง/นาที`], glucose: [x.mgdl, 'mg/dL'], weight: [x.kg, 'kg'], waist: [x.cm, 'cm'],
     temp: [x.c, '°C'], spo2: [x.pct, `%${x.pulse ? ` · ชีพจร ${x.pulse} ครั้ง/นาที` : ''}`], insulin: [x.missed ? 'ไม่ได้ฉีด' : x.units, x.missed ? '' : 'ยูนิต'],
   }[top.type];
   const tel = HOSPITAL_PHONE ? `<a class="btn btn-outline btn-block" href="tel:${esc(HOSPITAL_PHONE)}">โทรหาโรงพยาบาล</a>` : '';
   const abnormal = top.level !== 'normal';
   const chatText = abnormal ? chatTextFor(results) : '';
-  const sent = abnormal ? await sendToChat(chatText) : 'off';
   const isInsulin = top.type === 'insulin';
 
   render(`
-  ${topbar('บันทึกแล้ว')}
+  ${topbar('ผลการบันทึก')}
   <main class="content no-nav">
+    <div class="save-state saving" id="saveState" role="status"><span class="spinner sm"></span>กำลังบันทึก…</div>
     <section class="result ${top.level}">
       <span class="lv">${esc(LEVEL_TEXT[top.level])}</span>
       <span class="big">${esc(main)}</span><span>${esc(unit)}</span>
-      ${top.reasons.length ? `<span>${esc(top.reasons.join(' · '))}</span>` : ''}
+      ${top.reasons.length && !(sym && top.type !== 'stool') ? `<span>${esc(top.reasons.join(' · '))}</span>` : ''}
     </section>
     ${results.length > 1 ? `<section class="panel"><div class="list">${results.map((r) => `<div class="list-row"><span class="dot ${r.level}"></span><span class="grow">${vitalText(r)}</span></div>`).join('')}</div></section>` : ''}
-    ${sent === 'sent' ? '<div class="notice blue">ส่งค่านี้เข้าแชท LINE ของโรงพยาบาลแล้ว พยาบาล Tele จะเห็นและตอบคำแนะนำในแชทค่ะ</div>' : ''}
-    ${abnormal && sent !== 'sent' ? '<button class="btn btn-outline btn-block" id="toChat">ส่งค่านี้ให้พยาบาลในแชท LINE</button>' : ''}
+    <div id="chatState"></div>
     ${top.level === 'critical' ? `
       <div class="notice blue">พยาบาล Tele ได้รับแจ้งแล้ว จะติดต่อกลับในเวลาทำการ ระหว่างนี้นั่งพัก 5 นาทีแล้ววัดซ้ำ และทำตามคำแนะนำที่แพทย์ให้ไว้</div>
       <div class="notice red"><b>ระบบนี้ไม่ใช่ช่องทางฉุกเฉิน</b> หากเจ็บหน้าอก ปวดศีรษะรุนแรง แขนขาอ่อนแรง พูดไม่ชัด หายใจลำบาก ใจสั่น เหงื่อแตก หรือหมดสติ โทร 1669 ทันที</div>
       <a class="btn btn-danger btn-block" href="tel:1669">โทร 1669 ฉุกเฉิน</a>${tel}` : ''}
     ${top.level === 'warning' && isInsulin ? '<div class="notice blue">ระบบแจ้งพยาบาลแล้ว พยาบาลจะติดต่อกลับเพื่อตรวจสอบการใช้ยาค่ะ</div>' : ''}
-    ${top.level === 'warning' && !isInsulin ? '<div class="notice blue">ค่านี้อยู่นอกเกณฑ์ พยาบาลจะเห็นในระบบ นั่งพัก 15–30 นาทีแล้ววัดซ้ำ หากมีอาการผิดปกติ ส่งข้อความถึงพยาบาลได้ค่ะ</div>' : ''}
-    ${source === 'photo' ? '<p class="hint" style="text-align:center">บันทึกจากรูปถ่ายหน้าจอเครื่องวัด</p>' : ''}
+    ${top.level === 'warning' && !isInsulin && !sym ? '<div class="notice blue">ค่านี้อยู่นอกเกณฑ์ พยาบาลจะเห็นในระบบ นั่งพัก 15–30 นาทีแล้ววัดซ้ำ หากมีอาการผิดปกติ ส่งข้อความถึงพยาบาลได้ค่ะ</div>' : ''}
+    ${top.level === 'warning' && sym ? '<div class="notice blue">พยาบาลจะเห็นข้อมูลและรูปที่ส่ง และติดต่อกลับค่ะ</div>' : ''}
   </main>
   <div class="footer-bar"><div class="actions" style="max-width:448px;margin:0 auto">
     <button class="btn btn-outline" data-again>บันทึกเพิ่ม</button>
-    <button class="btn btn-primary" data-back>กลับหน้าหลัก</button></div></div>`);
+    <button class="btn btn-primary" data-back>กลับหน้าแรก</button></div></div>`);
   bindNav();
-  $('#toChat')?.addEventListener('click', () => openNurseChat(chatText));
   $('[data-again]').addEventListener('click', () => go(top.type === 'waist' ? 'weight' : top.type));
+
+  const setSave = (cls, html) => { const el = $('#saveState'); if (el) { el.className = `save-state ${cls}`; el.innerHTML = html; } };
+  const run = () => {
+    setSave('saving', '<span class="spinner sm"></span>กำลังบันทึก…');
+    return send().then(() => { setSave('done', '✓ บันทึกเรียบร้อย'); return true; }).catch((err) => {
+      console.error(err);
+      const msg = /^(กรุณา|เวลา|บันทึก|ค่าที่|รูป)/.test(err.message || '') ? err.message : 'บันทึกไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ต';
+      setSave('fail', `${esc(msg)} <button class="btn btn-sm btn-primary" id="retry">ลองใหม่</button>`);
+      $('#retry')?.addEventListener('click', run);
+      return false;
+    });
+  };
+  const saved = run();
+  if (abnormal) {
+    // ส่งเข้าแชทพร้อมกับการบันทึก ไม่ต้องรอกัน
+    sendToChat(chatText).then((sent) => {
+      const box = $('#chatState');
+      if (!box) return;
+      box.innerHTML = sent === 'sent' ? '<div class="notice blue">ส่งค่านี้เข้าแชท LINE ของโรงพยาบาลแล้ว พยาบาลจะเห็นและตอบในแชทค่ะ</div>'
+        : '<button class="btn btn-outline btn-block" id="toChat">ส่งค่านี้ให้พยาบาลในแชท LINE</button>';
+      $('#toChat')?.addEventListener('click', () => openNurseChat(chatText));
+    });
+  }
+  return saved;
 }
 
 // ---------- ฟอร์มตัวเลข (ความดัน / น้ำหนัก / อุณหภูมิ / ออกซิเจน) ----------
@@ -651,12 +752,11 @@ function viewMeasure(kind) {
   <main class="content no-nav">
     ${prefillBanner(pre)}
     ${pre ? '' : scanButton(kind)}
-    ${!pre && state.ocr ? '<p class="sub-head">หรือพิมพ์ตัวเลขเอง</p>' : ''}
     <section class="big-inputs" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">
       ${m.fields.map(([id, label, unit, , , mode]) => `<div class="big-input"><label for="${id}">${label}</label>
         <input id="${id}" inputmode="${mode}" maxlength="5" autocomplete="off" value="${esc(val(id))}"><span class="unit">${unit}</span></div>`).join('')}
     </section>
-    <section class="panel">${timeField()}<p class="hint">${m.hint}</p></section>
+    <section class="panel">${timeField()}${noteField()}<p class="hint">${m.hint}</p></section>
   </main>
   <div class="footer-bar"><button class="btn btn-primary btn-block" id="save">บันทึก</button></div>`);
   bindNav();
@@ -689,39 +789,31 @@ function viewGlucose() {
         <circle cx="118" cy="118" r="${R}" class="bar" id="gBar" stroke-dasharray="0 ${C.toFixed(1)}" transform="rotate(-90 118 118)"/></svg>
       <div class="gauge-in">
         <label for="mgdl" id="slotLabel">${esc(slotLabel(selected))}</label>
-        <input id="mgdl" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="–" value="${esc(pre?.values?.mgdl ?? '')}">
+        <input id="mgdl" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="แตะเพื่อกรอก" value="${esc(pre?.values?.mgdl ?? '')}">
         <span class="muted">mg/dL</span>
         <span class="tag" id="gTag" hidden></span>
       </div>
     </section>
-    <div class="step-row">
-      <button class="step-btn" data-d="-10" aria-label="ลด 10">−10</button><button class="step-btn" data-d="-1" aria-label="ลด 1">−1</button>
-      <button class="step-btn soft" data-d="1" aria-label="เพิ่ม 1">+1</button><button class="step-btn strong" data-d="10" aria-label="เพิ่ม 10">+10</button>
-    </div>
     ${pre ? '' : scanButton('glucose')}
-    <section class="panel">${timeField()}</section>
+    <section class="panel">${timeField()}${noteField()}</section>
   </main>
   <div class="footer-bar"><button class="btn btn-primary btn-block" id="save">บันทึก</button></div>`);
   bindNav();
   bindScan();
   const inp = $('#mgdl');
+  const gauge = $('.gauge');
   const paint = () => {
     const v = Number(inp.value);
-    const ok = Number.isFinite(v) && v >= 10 && v <= 800;
-    const lv = ok ? evaluateVital({ type: 'glucose', values: { mgdl: v }, context: selected }, state.patient?.thresholds).level : null;
-    const color = { normal: '#007DBD', warning: '#E08A3C', critical: '#D64545' }[lv] || '#007DBD';
+    const ok = inp.value !== '' && Number.isFinite(v) && v >= 10 && v <= 800;
+    const r = ok ? evaluateVital({ type: 'glucose', values: { mgdl: v }, context: selected }, state.patient?.thresholds) : null;
+    const lv = r?.level || '';
+    gauge.className = `gauge ${lv}`;
     $('#gBar').setAttribute('stroke-dasharray', `${(ok ? C * Math.min(1, v / 300) : 0).toFixed(1)} ${C.toFixed(1)}`);
-    $('#gBar').style.stroke = color;
     const tag = $('#gTag');
     tag.hidden = !lv;
-    if (lv) { tag.className = `tag ${lv}`; tag.textContent = lv === 'normal' ? 'ปกติ' : lv === 'warning' ? 'ค่อนข้างสูง/ต่ำ · พยาบาลจะติดตาม' : 'ต้องติดตามด่วน · แจ้งพยาบาลทันที'; }
+    if (lv) { tag.className = `tag ${lv}`; tag.textContent = lv === 'normal' ? 'อยู่ในเกณฑ์' : (r.reasons[0] || LEVEL_SHORT[lv]); }
   };
   inp.addEventListener('input', () => { inp.value = inp.value.replace(/\D/g, '').slice(0, 3); paint(); });
-  $$('[data-d]').forEach((b) => b.addEventListener('click', () => {
-    const cur = Number(inp.value) || 100;
-    inp.value = String(Math.max(10, Math.min(800, cur + Number(b.dataset.d))));
-    paint();
-  }));
   $$('[data-slot]').forEach((b) => b.addEventListener('click', () => {
     selected = b.dataset.slot;
     $$('[data-slot]').forEach((x) => x.setAttribute('aria-checked', String(x.dataset.slot === selected)));
@@ -864,7 +956,7 @@ function viewFood() {
     </div>
     <section class="panel">
       <label class="photo-drop" id="drop">
-        <span id="dropText" style="display:flex;flex-direction:column;align-items:center;gap:6px">${ICON.camera('#00609A')}<b>ถ่ายรูปอาหาร</b><span class="muted">หรือเลือกจากคลังรูป</span></span>
+        <span id="dropText" style="display:flex;flex-direction:column;align-items:center;gap:6px">${ICON.camera('#1B5E8F')}<b>ถ่ายรูปอาหาร</b><span class="muted">หรือเลือกจากคลังรูป</span></span>
         <input type="file" id="file" accept="image/*" capture="environment" aria-label="ถ่ายรูปหรือเลือกรูปอาหาร">
       </label>
       <label class="field">คำบรรยาย (ไม่บังคับ)<textarea id="caption" maxlength="500" placeholder="เช่น ข้าวต้มปลา ไข่ต้ม 1 ฟอง กาแฟไม่ใส่น้ำตาล"></textarea></label>
@@ -997,7 +1089,7 @@ function chartsFor(type, docs, start, end, interactive = true) {
     const vals = docs.map((v) => v.values.mgdl);
     const [lo, hi] = pad(Math.min(...vals, t.glucose.critLow), Math.max(...vals, t.glucose.postHigh), 15, 0);
     return lineChart({ title: 'น้ำตาล', unit: 'mg/dL', interactive, start, end, yMin: lo, yMax: hi,
-      series: [{ label: 'น้ำตาล', color: '#007DBD', points: docs.map((v) => P(v, v.values.mgdl)) }],
+      series: [{ label: 'น้ำตาล', color: '#2577B3', points: docs.map((v) => P(v, v.values.mgdl)) }],
       lines: [{ v: t.glucose.postHigh, label: `หลังอาหาร ${t.glucose.postHigh}` }, { v: t.glucose.critLow, label: `${t.glucose.critLow}` }] });
   }
   if (type === 'weight') {
@@ -1016,7 +1108,7 @@ function chartsFor(type, docs, start, end, interactive = true) {
   if (type === 'spo2') {
     const vals = docs.map((v) => v.values.pct);
     return lineChart({ title: 'ออกซิเจนปลายนิ้ว', unit: '%', interactive, start, end, yMin: Math.min(85, Math.floor(Math.min(...vals) - 2)), yMax: 100,
-      series: [{ label: 'SpO2', color: '#007DBD', points: docs.map((v) => P(v, v.values.pct)) }],
+      series: [{ label: 'SpO2', color: '#2577B3', points: docs.map((v) => P(v, v.values.pct)) }],
       lines: [{ v: t.spo2.warn, label: `${t.spo2.warn}%` }] });
   }
   if (type === 'insulin') {
@@ -1086,12 +1178,11 @@ async function loadRange(types, start) {
 
 function detailHtml(v) {
   if (!v) return '<div class="detail empty-detail">จิ้มที่จุดบนกราฟ หรือปุ่มค่าผิดปกติด้านล่าง เพื่อดูรายละเอียด</div>';
-  const ack = v.ackAt ? `พยาบาลรับทราบแล้ว ${fmtDT(toDate(v.ackAt))}` : v.needsAck ? 'รอพยาบาลรับทราบ' : '';
   return `<div class="detail lv-${v.level || 'normal'}">
     <div class="d-head"><span>${esc(fmtDay(toDate(v.takenAt)))} · ${esc(fmtTime(toDate(v.takenAt)))}</span><span class="tag ${v.level}">${LEVEL_SHORT[v.level] || ''}</span></div>
     <div class="d-val">${vitalText(v)}</div>
     ${(v.reasons || []).length ? `<div class="d-why">${esc(v.reasons.join(' · '))}</div>` : ''}
-    <div class="d-meta">${esc(SOURCE_TEXT[v.source] || '')}${ack ? ` · ${esc(ack)}` : ''}</div></div>`;
+    ${v.note ? `<div class="d-meta">หมายเหตุ: ${esc(v.note)}</div>` : ''}</div>`;
 }
 
 // ============================================================
@@ -1101,8 +1192,7 @@ async function viewTrend() {
   const metrics = myMetrics();
   if (!state.tab || !metrics.includes(state.tab)) state.tab = metrics[0] || 'bp';
   render(`
-  <header class="hello" style="border-bottom:none;padding-bottom:4px"><div><h1>แนวโน้ม</h1></div>
-    <button class="btn btn-outline btn-sm" id="export">${ICON.download('#00609A')}ส่งออก</button></header>
+  <header class="hello" style="border-bottom:none;padding-bottom:4px"><div><h1>แนวโน้ม</h1></div></header>
   <nav class="tabs" aria-label="ประเภทค่า">${metrics.map((id) => `<button data-tab="${id}" aria-pressed="${state.tab === id}">${esc(id === 'bp' ? 'ความดัน/ชีพจร' : VITAL_TYPES[id].label)}</button>`).join('')}</nav>
   <main class="content">
     <div class="seg" role="group" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<button data-range="${d}" aria-pressed="${state.range === d}">${d} วัน</button>`).join('')}</div>
@@ -1110,7 +1200,6 @@ async function viewTrend() {
   </main>
   ${navHtml('trend')}`);
   bindNav();
-  $('#export').addEventListener('click', () => go('export'));
   $$('[data-tab]').forEach((b) => b.addEventListener('click', () => { state.tab = b.dataset.tab; viewTrend(); }));
   $$('[data-range]').forEach((b) => b.addEventListener('click', () => { state.range = Number(b.dataset.range); viewTrend(); }));
 
@@ -1128,6 +1217,7 @@ async function viewTrend() {
     $('#trendBody').innerHTML = '<div class="panel"><div class="empty">ยังไม่มีข้อมูลในช่วงนี้</div></div>';
     return;
   }
+  if (SYMPTOM_TYPES.includes(state.tab)) { $('#trendBody').outerHTML = symptomTimeline(docs); loadSymptomPhotos(); return; }
   const byI = new Map(docs.map((v) => [String(v._i), v]));
   const abn = docs.filter((v) => v.level === 'warning' || v.level === 'critical').reverse();
   const stats = statsFor(state.tab, docs);
@@ -1152,33 +1242,170 @@ async function viewTrend() {
 }
 
 // ============================================================
+// นัดหมายของฉัน
+// ============================================================
+const APPT_STATUS_TEXT = { scheduled: 'รอวันนัด', attended: 'มาตามนัด', no_show: 'ไม่มาตามนัด', cancelled: 'ยกเลิก', rescheduled: 'เลื่อนนัด' };
+async function viewAppts() {
+  render(`
+  <header class="hello" style="padding-bottom:4px"><div><h1>นัดหมาย</h1></div></header>
+  <main class="content"><div id="apList"><div class="empty">กำลังโหลด…</div></div></main>
+  ${navHtml('appts')}`);
+  bindNav();
+  try {
+    const snap = await getDocs(query(collection(db, 'appointments'), where('patientId', '==', state.patientId)));
+    const all = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => a.status !== 'rescheduled');
+    const now = startOfToday().getTime();
+    const up = all.filter((a) => a.status === 'scheduled' && toDate(a.startAt).getTime() >= now).sort((a, b) => toDate(a.startAt) - toDate(b.startAt));
+    const past = all.filter((a) => !up.includes(a)).sort((a, b) => toDate(b.startAt) - toDate(a.startAt)).slice(0, 20);
+    const card = (a, soon) => {
+      const d = toDate(a.startAt);
+      const left = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - now) / 86400000);
+      const pill = soon ? (left === 0 ? 'วันนี้' : left === 1 ? 'พรุ่งนี้' : `อีก ${left} วัน`) : (APPT_STATUS_TEXT[a.status] || '');
+      return `<section class="appt-card ${soon ? '' : 'past'}"><span class="date-block"><b>${d.getDate()}</b>${esc(d.toLocaleDateString('th-TH', { month: 'short' }))}</span>
+        <div><span class="muted">${esc(d.toLocaleDateString('th-TH', { weekday: 'long' }))} · ${esc(fmtTime(d))} น.</span><b>${esc(APPT_TYPES[a.type] || 'นัดหมาย')}</b>
+        ${a.doctorName ? `<span class="muted">${esc(a.doctorName)}</span>` : ''}${a.note ? `<span class="muted">${esc(a.note)}</span>` : ''}</div>
+        <span class="pill ${a.status === 'no_show' ? 'warn' : ''}">${esc(pill)}</span></section>`;
+    };
+    $('#apList').innerHTML = `
+      <div class="panel-title" style="margin:4px 2px 8px"><h2>นัดที่จะถึง</h2></div>
+      <div style="display:flex;flex-direction:column;gap:10px">${up.map((a) => card(a, true)).join('') || '<div class="panel"><div class="empty">ยังไม่มีนัดครั้งถัดไป</div></div>'}</div>
+      ${past.length ? `<div class="panel-title" style="margin:18px 2px 8px"><h2>นัดที่ผ่านมา</h2></div><div style="display:flex;flex-direction:column;gap:10px">${past.map((a) => card(a, false)).join('')}</div>` : ''}
+      <p class="hint center" style="margin-top:12px">หากไม่สะดวกมาตามนัด กดเมนู "ข้อความ" เพื่อแจ้งพยาบาลค่ะ</p>`;
+  } catch (err) { console.error(err); $('#apList').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
+}
+
+// ============================================================
+// ติดตามอาการพร้อมรูป: ผื่น แผล การขับถ่าย
+// ============================================================
+const SYMPTOM_FORM = {
+  rash: { title: 'บันทึกผื่น', photo: true, photoLabel: 'ถ่ายรูปผื่น', hint: 'ถ่ายในที่สว่าง ระยะเดิมทุกวัน เพื่อเทียบกันได้' },
+  wound: { title: 'บันทึกแผล', photo: true, photoLabel: 'ถ่ายรูปแผล', hint: 'ถ่ายหลังทำความสะอาดแผล ในที่สว่าง ระยะเดิมทุกวัน' },
+  stool: { title: 'บันทึกการขับถ่าย', photo: false, photoLabel: 'แนบรูป (ไม่บังคับ)', hint: 'นับรวมทั้งวัน ถ้าถ่ายเหลวบ่อย ดื่มน้ำเกลือแร่ทดแทน' },
+};
+const chipsHtml = (name, opts, sel) => `<div class="choice-row" role="radiogroup">${Object.entries(opts).map(([k, l]) => `<button type="button" class="choice" data-${name}="${k}" role="radio" aria-checked="${k === sel}">${esc(l)}</button>`).join('')}</div>`;
+
+function viewSymptom(kind) {
+  if (!myMetrics().includes(kind)) return go('home');
+  const f = SYMPTOM_FORM[kind];
+  const val = { status: '', itch: '', discharge: '', form: '', blood: false, pain: '' };
+  let photo = null;
+  const fields = kind === 'stool' ? `
+      <label class="field">จำนวนครั้งที่ถ่ายวันนี้<input id="count" inputmode="numeric" maxlength="2" placeholder="เช่น 3"></label>
+      <div class="field">ลักษณะอุจจาระ${chipsHtml('form', SYMPTOM_OPTS.form, '')}</div>
+      <label class="check"><input type="checkbox" id="blood"><span>มีเลือดปน หรือถ่ายเป็นสีดำ</span></label>` : `
+      <div class="field">อาการเทียบกับครั้งก่อน${chipsHtml('status', SYMPTOM_OPTS.status, '')}</div>
+      ${kind === 'rash' ? `<div class="field">อาการคัน${chipsHtml('itch', SYMPTOM_OPTS.itch, '')}</div>` : `
+      <div class="field">สิ่งคัดหลั่งจากแผล${chipsHtml('discharge', SYMPTOM_OPTS.discharge, '')}</div>
+      <label class="field">ระดับความปวด 0–10 <span class="muted" id="painVal">ยังไม่เลือก</span><input type="range" id="pain" min="0" max="10" step="1" value="0"></label>`}`;
+  render(`
+  ${topbar(f.title)}
+  <main class="content no-nav">
+    <label class="photo-drop" id="drop">
+      <span id="dropText" style="display:flex;flex-direction:column;align-items:center;gap:6px">${ICON.camera('#1B5E8F')}<b>${esc(f.photoLabel)}</b><span class="muted">หรือเลือกจากคลังรูป</span></span>
+      <input type="file" id="file" accept="image/*" capture="environment" aria-label="${esc(f.photoLabel)}">
+    </label>
+    <section class="panel">${fields}</section>
+    <section class="panel">${timeField('เวลาที่บันทึก')}${noteField()}<p class="hint">${esc(f.hint)}</p></section>
+  </main>
+  <div class="footer-bar"><button class="btn btn-primary btn-block" id="save">บันทึก</button></div>`);
+  bindNav();
+  ['status', 'itch', 'discharge', 'form'].forEach((k) => $$(`[data-${k}]`).forEach((b) => b.addEventListener('click', () => {
+    val[k] = b.dataset[k];
+    $$(`[data-${k}]`).forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+  })));
+  $('#pain')?.addEventListener('input', (e) => { val.pain = Number(e.target.value); $('#painVal').textContent = `${val.pain}/10`; });
+  $('#file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      photo = await compressImage(file);
+      $('#dropText').outerHTML = `<img id="dropText" src="${URL.createObjectURL(photo)}" alt="รูปที่เลือก">`;
+    } catch (err) { toast(err.message); }
+  });
+  $('#save').addEventListener('click', (e) => {
+    try {
+      let values;
+      if (kind === 'stool') {
+        const count = num('count', 0, 30, 'จำนวนครั้ง');
+        if (!val.form) throw new Error('กรุณาเลือกลักษณะอุจจาระ');
+        values = { count, form: val.form, ...($('#blood').checked ? { blood: true } : {}) };
+      } else {
+        if (!val.status) throw new Error('กรุณาเลือกอาการเทียบกับครั้งก่อน');
+        values = { status: val.status };
+        if (kind === 'rash' && val.itch) values.itch = val.itch;
+        if (kind === 'wound') { if (val.discharge) values.discharge = val.discharge; if (val.pain !== '') values.pain = val.pain; }
+      }
+      if (f.photo && !photo) throw new Error(`กรุณา${f.photoLabel}ก่อน`);
+      const extra = {};
+      if (photo) {
+        const id = doc(collection(db, 'vitals')).id;
+        extra.photoPath = `symptoms/${state.patientId}/${id}.jpg`;
+        const blob = photo;
+        extra.before = () => uploadBytes(sRef(storage, extra.photoPath), blob, { contentType: 'image/jpeg' });
+      }
+      saveVitals([{ type: kind, values }], e.currentTarget, 'manual', extra);
+    } catch (err) { toast(err.message); }
+  });
+}
+
+function symptomTimeline(docs) {
+  const list = docs.slice().reverse();
+  return `<section class="panel"><div class="list">${list.map((v) => `
+    <div class="sym-row">${v.photoPath ? `<img class="sym-ph" data-ph="${esc(v.photoPath)}" alt="รูปวันที่ ${esc(fmtShort(toDate(v.takenAt)))}">` : '<span class="sym-ph none"></span>'}
+      <div class="grow"><div class="time">${esc(fmtDay(toDate(v.takenAt)))} · ${esc(fmtTime(toDate(v.takenAt)))}</div><div>${vitalText(v)}</div>
+      ${(v.reasons || []).length ? `<span class="tag ${v.level}">${esc(v.reasons.join(' · '))}</span>` : ''}
+      ${v.note ? `<div class="muted">${esc(v.note)}</div>` : ''}</div></div>`).join('')}</div></section>`;
+}
+async function loadSymptomPhotos() {
+  for (const img of $$('img[data-ph]')) {
+    getDownloadURL(sRef(storage, img.dataset.ph)).then((u) => { img.src = u; }).catch(() => {});
+  }
+}
+
+// ============================================================
 // ส่งออกรายงาน (คนไข้ดู/บันทึกเองได้)
 // ============================================================
 async function viewExport() {
   const metrics = myMetrics();
   let days = 30;
+  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = ymd(new Date());
   render(`
-  ${topbar('ส่งออกรายงาน', '', 'trend')}
-  <main class="content no-nav">
-    <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${[7, 30, 90].map((d) => `<button data-days="${d}" aria-pressed="${d === days}">${d} วัน</button>`).join('')}</div>
+  <header class="hello no-print" style="padding-bottom:4px"><div><h1>รายงานผล</h1></div></header>
+  <main class="content">
+    <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${[7, 30, 90].map((d) => `<button data-days="${d}" aria-pressed="${d === days}">${d} วัน</button>`).join('')}<button data-days="0" aria-pressed="false">เลือกวันที่</button></div>
+    <div class="date-range no-print" id="dr" hidden>
+      <label class="field">ตั้งแต่<input type="date" id="dFrom" max="${today}" value="${ymd(new Date(Date.now() - 29 * 86400000))}"></label>
+      <label class="field">ถึง<input type="date" id="dTo" max="${today}" value="${today}"></label>
+      <button class="btn btn-primary" id="dGo">ดูรายงาน</button>
+    </div>
     <div id="report" class="report"><div class="empty">กำลังเตรียมรายงาน…</div></div>
+    <div class="actions three no-print">
+      <button class="btn btn-primary" id="img">บันทึกเป็นรูป</button>
+      <button class="btn btn-outline" id="csv">ไฟล์ Excel</button>
+      <button class="btn btn-outline" id="print">พิมพ์ / PDF</button></div>
   </main>
-  <div class="footer-bar no-print"><div class="actions three" style="max-width:448px;margin:0 auto">
-    <button class="btn btn-primary" id="img">บันทึกเป็นรูป</button>
-    <button class="btn btn-outline" id="csv">ไฟล์ Excel</button>
-    <button class="btn btn-outline" id="print">พิมพ์ / PDF</button></div></div>`);
+  ${navHtml('export')}`);
   bindNav();
 
   let docs = [];
+  let range = null; // { start, end } เมื่อเลือกวันที่เอง
   const draw = async () => {
     $('#report').innerHTML = '<div class="empty">กำลังเตรียมรายงาน…</div>';
-    const end = Date.now(); const start = startOfToday().getTime() - (days - 1) * 86400000;
-    try { docs = await loadRange(metrics.concat(['waist']), start); }
+    const end = range ? range.end : Date.now();
+    const start = range ? range.start : startOfToday().getTime() - (days - 1) * 86400000;
+    try { docs = (await loadRange(metrics.concat(['waist']), start)).filter((v) => toDate(v.takenAt).getTime() <= end); }
     catch (err) { console.error(err); $('#report').innerHTML = '<div class="empty">โหลดข้อมูลไม่สำเร็จ</div>'; return; }
     const p = state.patient || {};
     const sections = metrics.map((type) => {
       const list = docs.filter((v) => v.type === type);
       if (!list.length) return '';
+      if (SYMPTOM_TYPES.includes(type)) {
+        return `<section class="r-sec"><h2>${esc(VITAL_TYPES[type].label)} <span class="muted">(${list.length} ครั้ง)</span></h2>
+          <table class="r-table"><thead><tr><th>วันเวลา</th><th>อาการ</th><th>ระดับ</th></tr></thead><tbody>
+          ${list.slice().reverse().map((v) => `<tr><td>${esc(fmtDT(toDate(v.takenAt)))}</td><td>${vitalText(v)}${v.note ? `<div class="muted">${esc(v.note)}</div>` : ''}</td><td><span class="tag ${v.level}">${LEVEL_SHORT[v.level] || ''}</span></td></tr>`).join('')}
+          </tbody></table></section>`;
+      }
       const st = statsFor(type, list);
       return `<section class="r-sec"><h2>${esc(type === 'bp' ? 'ความดันและชีพจร' : VITAL_TYPES[type].label)} <span class="muted">(${list.length} ครั้ง)</span></h2>
         <div class="r-stats">${st.map(([l, n, u]) => `<span>${l} <b>${esc(n)}</b> ${esc(u)}</span>`).join('')}</div>
@@ -1196,10 +1423,21 @@ async function viewExport() {
       <p class="hint">ใช้ประกอบการดูแลร่วมกับแพทย์ ไม่ใช้แทนการวินิจฉัย</p>`;
   };
   $$('[data-days]').forEach((b) => b.addEventListener('click', () => {
-    days = Number(b.dataset.days);
     $$('[data-days]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    const d = Number(b.dataset.days);
+    $('#dr').hidden = d !== 0;
+    if (d === 0) return;
+    days = d; range = null;
     draw();
   }));
+  $('#dGo').addEventListener('click', () => {
+    const f = $('#dFrom').value; const t = $('#dTo').value;
+    if (!f || !t || f > t) return toast('กรุณาเลือกช่วงวันที่ให้ถูกต้อง');
+    const start = new Date(`${f}T00:00:00`).getTime(); const end = new Date(`${t}T23:59:59`).getTime();
+    if (end - start > 366 * 86400000) return toast('เลือกได้ไม่เกิน 1 ปี');
+    range = { start, end };
+    draw();
+  });
   await draw();
 
   $('#print').addEventListener('click', () => window.print());
@@ -1209,7 +1447,7 @@ async function viewExport() {
       return [d.toLocaleDateString('th-TH'), fmtTime(d), VITAL_TYPES[v.type]?.label || v.type, vitalPlain(v), LEVEL_SHORT[v.level] || '', (v.reasons || []).join(' / '), SOURCE_TEXT[v.source] || ''];
     }));
     const csv = '﻿' + rows.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
-    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${APP_NAME}-${days}days.csv`);
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${APP_NAME}-${range ? 'range' : days + 'days'}.csv`);
   });
   $('#img').addEventListener('click', async (e) => {
     const btn = e.currentTarget;

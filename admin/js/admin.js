@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL,
-} from './gas-firebase.js?v=20261214c';
+} from './gas-firebase.js?v=20261217a';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261214c';
+import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261217a';
 import {
-  GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName,
-} from './evaluate.js?v=20261214c';
+  GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
+} from './evaluate.js?v=20261217a';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -48,7 +48,7 @@ const LEVEL_TEXT = { normal: 'ปกติ', warning: 'เฝ้าระวั�
 const PROGRAM_TEXT = { bp: 'ความดัน', dm: 'เบาหวาน', cgm: 'CGM', food: 'บันทึกอาหาร' };
 const slotLabel = (id) => GLUCOSE_SLOTS.find((s) => s.id === id)?.label || INSULIN_SLOTS.find((s) => s.id === id)?.label || 'ไม่ระบุ';
 const SOURCE_TEXT = { manual: 'คนไข้พิมพ์เอง', photo: 'คนไข้ถ่ายรูป', staff: 'เจ้าหน้าที่บันทึกแทน' };
-const METRIC_TEXT = { bp: 'ความดัน', glucose: 'น้ำตาล', weight: 'น้ำหนัก', temp: 'อุณหภูมิ', spo2: 'ออกซิเจน', insulin: 'อินซูลิน' };
+const METRIC_TEXT = { bp: 'ความดัน', glucose: 'น้ำตาล', weight: 'น้ำหนัก', temp: 'อุณหภูมิ', spo2: 'ออกซิเจน', insulin: 'อินซูลิน', rash: 'ผื่น (รูป)', wound: 'แผล (รูป)', stool: 'ถ่ายเหลว' };
 const mealLabel = (id) => MEALS.find((m) => m.id === id)?.label || '';
 const PROGRAM_PICK = { bp: 'ความดัน', dm: 'เบาหวาน', cgm: 'CGM (โปรแกรมแยก)' };
 
@@ -130,9 +130,24 @@ function vitalText(v) {
       return x.missed ? `<span class="val">ไม่ได้ฉีด</span> ${u(`อินซูลิน · ${esc(slotLabel(v.context))}`)}`
         : `<span class="val">${x.units}</span> ${u(`ยูนิต · ${esc(slotLabel(v.context))}${rx || x.drugId === 'other' ? ` · ${esc(insulinName(rx))}` : ''}`)}`;
     }
+    case 'stool': return `<span class="val">${x.count}</span> ${u('ครั้ง/วัน · ถ่าย')} ${esc(SYMPTOM_OPTS.form[x.form] || '')}${x.blood ? ' · <b>มีเลือดปน</b>' : ''}${photoBtn(v)}`;
+    case 'rash': return `ผื่น <span class="val">${esc(SYMPTOM_OPTS.status[x.status] || '')}</span>${x.itch ? ` · ${esc(SYMPTOM_OPTS.itch[x.itch])}` : ''}${photoBtn(v)}`;
+    case 'wound': return `แผล <span class="val">${esc(SYMPTOM_OPTS.status[x.status] || '')}</span>${x.discharge ? ` · ${esc(SYMPTOM_OPTS.discharge[x.discharge])}` : ''}${typeof x.pain === 'number' ? ` · ปวด ${x.pain}/10` : ''}${photoBtn(v)}`;
     default: return '';
   }
 }
+
+const photoBtn = (v) => (v.photoPath ? ` <button type="button" class="btn btn-sm" data-sphoto="${esc(v.photoPath)}">ดูรูป</button>` : '');
+// เปิดรูปอาการ (ผื่น/แผล) ได้จากทุกตาราง
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('[data-sphoto]');
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  try {
+    const url = await getDownloadURL(sRef(storage, b.dataset.sphoto));
+    modal('รูปที่คนไข้ส่ง', `<img src="${esc(url)}" alt="รูปอาการ" style="width:100%;max-height:70vh;object-fit:contain;border-radius:10px;background:#F4F5F7">`);
+  } catch (err) { toast('เปิดรูปไม่ได้'); }
+}, true);
 
 // ---------- modal ----------
 function modal(title, body, buttons = [['ปิด', 'cancel']]) {
@@ -446,6 +461,8 @@ async function viewDashboard() {
     </section>
     <section class="panel"><div class="panel-head"><h2>นัดวันนี้</h2><span class="muted small" id="apToday"></span><a href="#/appointments" class="small">ดูนัดทั้งหมด</a></div>
       <div class="table-wrap"><table><thead><tr><th>เวลา</th><th>คนไข้</th><th>ประเภท</th><th>แพทย์</th><th>สถานะ</th><th></th></tr></thead><tbody id="apDash"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>
+    <section class="panel" id="sensorDue" hidden><div class="panel-head"><h2>เซนเซอร์ CGM ใกล้หมดอายุ / หมดอายุแล้ว</h2><span class="muted small">ภายใน 2 วัน</span></div>
+      <div class="table-wrap"><table><thead><tr><th>คนไข้</th><th>รอบที่</th><th>วันที่ติด</th><th>หมดอายุ</th><th>สถานะ</th></tr></thead><tbody id="sensorBody"></tbody></table></div></section>
     <section class="panel"><div class="panel-head"><h2>รอรับทราบ · ค่าวิกฤต และอินซูลินไม่ตรงที่สั่ง</h2><span class="muted small">อัปเดตอัตโนมัติ</span></div>
       <div class="table-wrap"><table><thead><tr><th>สถานะ</th><th>คนไข้</th><th>ค่าที่บันทึก</th><th>เวลา</th><th></th></tr></thead><tbody id="critBody"><tr><td colspan="5" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>
     <div class="row">
@@ -491,6 +508,13 @@ async function viewDashboard() {
   };
 
   drawTodayAppts();
+  getDocs(query(collection(db, 'cgmSensors'), where('status', '==', 'active'))).then((snap) => {
+    const due = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => daysLeft(x.expiresAt) <= 2).sort((a, b) => a.expiresAt.localeCompare(b.expiresAt));
+    if (!$('#sensorDue') || !due.length) return;
+    $('#sensorDue').hidden = false;
+    $('#sensorBody').innerHTML = due.map((x) => { const st = sensorState(x); return `<tr><td>${nameCell(x.patientId)}</td><td>${x.roundNo || ''}</td>
+      <td>${thaiDate(x.appliedAt)}</td><td>${thaiDate(x.expiresAt)}</td><td><span class="tag ${st.cls}">${esc(st.text)}</span></td></tr>`; }).join('');
+  }).catch((err) => console.error(err));
 
   S.unsubs.push(onSnapshot(
     query(collection(db, 'vitals'), where('needsAck', '==', true), orderBy('takenAt', 'desc'), limit(50)),
@@ -847,6 +871,89 @@ async function viewAppointments() {
 }
 
 // ---------- นัดหมายในหน้าคนไข้ ----------
+// ============================================================
+// CGM: ประวัติการติดเซนเซอร์ (LinX 14 วัน)
+// ============================================================
+const CGM_PLACE = { hospital: 'ติดที่โรงพยาบาล', self: 'คนไข้ติดเอง' };
+const CGM_STATUS = { active: 'กำลังใช้', ended: 'ครบกำหนด', removed: 'ถอดก่อนกำหนด' };
+const SENSOR_DAYS = 14;
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDays = (s, n) => { const d = new Date(`${s}T00:00:00`); d.setDate(d.getDate() + n); return ymd(d); };
+const thaiDate = (s) => (s ? new Date(`${s}T00:00:00`).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }) : '–');
+const daysLeft = (s) => Math.round((new Date(`${s}T00:00:00`) - new Date(ymd(new Date()) + 'T00:00:00')) / 86400000);
+function sensorState(x) {
+  if (x.status !== 'active') return { cls: x.status === 'removed' ? 'warning' : 'info', text: CGM_STATUS[x.status] };
+  const left = daysLeft(x.expiresAt);
+  if (left < 0) return { cls: 'critical', text: `หมดอายุแล้ว ${-left} วัน` };
+  if (left <= 2) return { cls: 'warning', text: left === 0 ? 'หมดอายุวันนี้' : `เหลือ ${left} วัน` };
+  return { cls: 'normal', text: `กำลังใช้ · เหลือ ${left} วัน` };
+}
+
+async function sensorDialog(p, x = null) {
+  const isEnd = !!x;
+  const today = ymd(new Date());
+  const applied = x?.appliedAt || today;
+  const dlg = modal(x ? `เซนเซอร์รอบที่ ${x.roundNo} · ${fullName(p)}` : `ติดเซนเซอร์รอบใหม่ · ${fullName(p)}`, `
+    <div class="grid2"><label class="field">วันที่ติด<input name="appliedAt" type="date" required value="${esc(applied)}"></label>
+      <label class="field">วันหมดอายุ <span class="muted small">(ตั้งให้ +${SENSOR_DAYS} วัน)</span><input name="expiresAt" type="date" required value="${esc(x?.expiresAt || addDays(applied, SENSOR_DAYS))}"></label></div>
+    <div class="field">ที่ติด<div class="checks">${Object.entries(CGM_PLACE).map(([k, l]) => `<label><input type="radio" name="place" value="${k}" ${(x?.place || 'hospital') === k ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <div class="grid2"><label class="field">ผู้ติด<input name="appliedBy" maxlength="80" value="${esc(x?.appliedBy ?? (x ? '' : S.staff?.name || ''))}" placeholder="ชื่อพยาบาล หรือ คนไข้"></label>
+      <label class="field">Lot / Serial (ไม่บังคับ)<input name="lot" maxlength="40" value="${esc(x?.lot || '')}"></label></div>
+    <label class="field">หมายเหตุ<textarea name="note" rows="2" maxlength="300">${esc(x?.note || '')}</textarea></label>
+    ${isEnd ? `<div class="grid2"><label class="field">สถานะ<select name="status">${Object.entries(CGM_STATUS).map(([k, l]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field">วันที่สิ้นสุดจริง<input name="endedAt" type="date" value="${esc(x.endedAt || (x.status === 'active' ? '' : today))}"></label></div>
+    <label class="field">สรุปผลรอบนี้ (เช่น Time in Range, คำแนะนำ)<textarea name="summary" rows="3" maxlength="500">${esc(x.summary || '')}</textarea></label>` : ''}`,
+  [['ยกเลิก', 'cancel'], [x ? 'บันทึก' : 'บันทึกรอบใหม่', 'ok', 'btn-primary']]);
+  const f0 = $('#modalForm');
+  f0.appliedAt.addEventListener('change', () => { if (f0.appliedAt.value) f0.expiresAt.value = addDays(f0.appliedAt.value, SENSOR_DAYS); });
+  if (isEnd) f0.status.addEventListener('change', () => { if (f0.status.value !== 'active' && !f0.endedAt.value) f0.endedAt.value = today; });
+  const { action, form } = await dlg;
+  if (action !== 'ok') return false;
+  const data = {
+    appliedAt: form.appliedAt.value, expiresAt: form.expiresAt.value,
+    place: (form.querySelector('input[name="place"]:checked') || {}).value || 'hospital',
+    appliedBy: form.appliedBy.value.trim(), lot: form.lot.value.trim(), note: form.note.value.trim(),
+  };
+  if (!data.appliedAt || !data.expiresAt) { toast('กรุณาใส่วันที่ติดและวันหมดอายุ'); return false; }
+  try {
+    if (x) {
+      Object.assign(data, { status: form.status.value, summary: form.summary.value.trim() });
+      if (data.status !== 'active') {
+        if (!form.endedAt.value) { toast('กรุณาใส่วันที่สิ้นสุดจริง'); return false; }
+        data.endedAt = form.endedAt.value;
+      }
+      await updateDoc(doc(db, 'cgmSensors', x.id), data);
+    } else {
+      await addDoc(collection(db, 'cgmSensors'), { patientId: p.id, ...data, createdAt: serverTimestamp() });
+    }
+    toast('บันทึกแล้ว');
+    return true;
+  } catch (err) { toast(errMsg(err)); return false; }
+}
+
+async function loadSensors(p) {
+  const box = $('#cgmList');
+  if (!box) return;
+  try {
+    const snap = await getDocs(query(collection(db, 'cgmSensors'), where('patientId', '==', p.id)));
+    const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.roundNo || 0) - (a.roundNo || 0));
+    const cur = list.find((x) => x.status === 'active');
+    $('#cgmSum').textContent = list.length ? `ทั้งหมด ${list.length} รอบ${cur ? ` · รอบปัจจุบันหมดอายุ ${thaiDate(cur.expiresAt)}` : ''}` : '';
+    box.innerHTML = list.length ? `<table><thead><tr><th>รอบ</th><th>วันที่ติด</th><th>หมดอายุ</th><th>ที่ติด / ผู้ติด</th><th>สถานะ</th><th>หมายเหตุ / สรุปผล</th><th class="no-print"></th></tr></thead><tbody>
+      ${list.map((x) => { const st = sensorState(x); return `<tr>
+        <td><b>${x.roundNo || ''}</b></td><td>${thaiDate(x.appliedAt)}</td><td>${thaiDate(x.expiresAt)}${x.endedAt ? `<div class="muted small">สิ้นสุดจริง ${thaiDate(x.endedAt)}</div>` : ''}</td>
+        <td>${esc(CGM_PLACE[x.place] || '')}${x.appliedBy ? `<div class="muted small">${esc(x.appliedBy)}</div>` : ''}${x.lot ? `<div class="muted small">Lot ${esc(x.lot)}</div>` : ''}</td>
+        <td><span class="tag ${st.cls}">${esc(st.text)}</span></td>
+        <td class="small">${esc(x.note || '')}${x.summary ? `<div><b>สรุป:</b> ${esc(x.summary)}</div>` : ''}</td>
+        <td class="no-print">${isNurse() ? `<button class="btn btn-sm" data-sensor="${esc(x.id)}">${x.status === 'active' ? 'จบรอบ / แก้ไข' : 'แก้ไข'}</button>` : ''}</td></tr>`; }).join('')}
+      </tbody></table>` : '<div class="empty">ยังไม่มีประวัติการติดเซนเซอร์</div>';
+    $$('[data-sensor]', box).forEach((b) => b.addEventListener('click', async () => {
+      const x = list.find((y) => y.id === b.dataset.sensor);
+      if (await sensorDialog(p, x)) loadSensors(p);
+    }));
+  } catch (err) { console.error(err); box.innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
+}
+
 async function loadPatientAppts(p) {
   const box = $('#apptList');
   if (!box) return;
@@ -1027,6 +1134,9 @@ async function viewPatient(pid) {
     ${panel('temp', 'อุณหภูมิ <span class="unit">°C</span>')}
     ${panel('weight', 'น้ำหนัก <span class="unit">kg</span>')}
     ${(p.programs || []).includes('food') ? `<section class="panel"><div class="panel-head"><h2 id="mealTitle">อาหารและน้ำตาลรายมื้อ</h2><span class="muted small no-print">คลิกแถววันที่ในตารางน้ำตาลเพื่อเปลี่ยนวัน</span></div><div class="panel-body"><div class="meals" id="meals"></div></div></section>` : ''}
+    ${(p.programs || []).includes('cgm') ? `<section class="panel" id="cgmPanel"><div class="panel-head"><h2>ประวัติการติดเซนเซอร์ CGM</h2>
+      <span style="display:flex;gap:8px;align-items:center"><span class="muted small" id="cgmSum"></span>${isNurse() ? '<button class="btn btn-sm btn-primary no-print" id="addSensor">+ ติดเซนเซอร์รอบใหม่</button>' : ''}</span></div>
+      <div class="table-wrap" id="cgmList"><div class="empty">กำลังโหลด…</div></div></section>` : ''}
     <section class="panel"><div class="panel-head"><h2>นัดหมาย</h2><span class="muted small" id="apptSum"></span></div>
       <div class="table-wrap" id="apptList"><div class="empty">กำลังโหลด…</div></div></section>
     <section class="panel"><div class="panel-head"><h2>รายการที่บันทึก</h2></div>
@@ -1048,6 +1158,8 @@ async function viewPatient(pid) {
   $('#edit')?.addEventListener('click', () => editPatient(p));
   $('#record').addEventListener('click', () => recordForPatient(p, () => loadPatientData(p, days)));
   $('#addAppt').addEventListener('click', async () => { if (await apptDialog({ patient: p })) loadPatientAppts(p); });
+  $('#addSensor')?.addEventListener('click', async () => { if (await sensorDialog(p)) loadSensors(p); });
+  if ($('#cgmPanel')) loadSensors(p);
   $('#unlink')?.addEventListener('click', async () => {
     const { action } = await modal('ยกเลิกการผูก LINE', '<p>คนไข้จะกลับไปเห็นเมนูหลักของ OA และต้องลงทะเบียนใหม่หากต้องการใช้งานอีก ข้อมูลที่บันทึกไว้ยังอยู่ครบ</p>',
       [['ยกเลิก', 'cancel'], ['ยืนยัน', 'ok', 'btn-danger']]);

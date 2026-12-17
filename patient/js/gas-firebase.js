@@ -169,6 +169,8 @@ export async function signInWithEmailAndPassword(_a, email, password) {
 }
 export async function signOut() { clearSession(); emit(null); }
 export async function sendPasswordResetEmail() { /* ต้นแบบนี้ให้ผู้ดูแลระบบตั้งรหัสใหม่ */ }
+// เปิดแอปเร็ว: ใช้ผล lineAuth ที่จำไว้ในเครื่อง (อายุไม่เกินอายุ session ฝั่งเซิร์ฟเวอร์)
+export function restoreLineAuth(r) { lastLineAuth = r; }
 export async function signInWithCustomToken(_a, token) {
   session = { token, uid: lastLineAuth?.uid, role: lastLineAuth?.state === 'active' ? 'patient' : 'line', patientId: lastLineAuth?.patientId };
   return { user: { uid: session.uid } };

@@ -3,19 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#F4F5F7">
+  <meta name="theme-color" content="#CFE6F2">
   <title>Telemonitoring</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600&display=swap">
-  <link rel="stylesheet" href="css/app.css?v=20261214c">
+  <link rel="stylesheet" href="css/app.css?v=20261217a">
   <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 </head>
 <body>
-  <div id="app" aria-live="polite">
-    <div class="center-screen"><div class="spinner" aria-hidden="true"></div><p>กำลังเปิด Telemonitoring</p></div>
+  <div id="splash" aria-hidden="true">
+    <svg class="sp-waves" viewBox="0 0 390 260" preserveAspectRatio="none"><path d="M0 150 C 90 90, 200 210, 390 120" stroke="rgba(255,255,255,0.75)" stroke-width="2.2" fill="none"/><path d="M0 162 C 90 104, 200 204, 390 130" stroke="rgba(255,255,255,0.70)" stroke-width="1" fill="none"/><path d="M0 174 C 90 118, 200 198, 390 140" stroke="rgba(255,255,255,0.65)" stroke-width="1" fill="none"/><path d="M0 186 C 90 132, 200 192, 390 150" stroke="rgba(255,255,255,0.60)" stroke-width="1" fill="none"/><path d="M0 198 C 90 146, 200 186, 390 160" stroke="rgba(255,255,255,0.55)" stroke-width="1" fill="none"/><path d="M0 210 C 90 160, 200 180, 390 170" stroke="rgba(255,255,255,0.50)" stroke-width="1" fill="none"/></svg>
+    <div class="sp-icon"><svg width="64" height="64" viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M24 40S6 29.5 6 17.5A9.5 9.5 0 0 1 24 12a9.5 9.5 0 0 1 18 5.5C42 29.5 24 40 24 40z" fill="rgba(255,255,255,.18)"/><path d="M11 24h7l3-6 5 12 3-6h8"/></svg></div>
+    <h1>Telemonitoring</h1><div class="sp-hos">โรงพยาบาลสมิติเวช ศรีราชา</div>
+    <div class="sp-tag">ดูแลสุขภาพที่บ้าน ใกล้ชิดทุกวัน</div>
+    <div class="sp-sub">บันทึกค่า · ติดตามผล · พยาบาลดูแลต่อเนื่อง</div>
+    <div class="sp-dots"><i></i><i></i><i></i></div>
   </div>
+  <div id="app" aria-live="polite"></div>
   <div id="toast" role="status" hidden></div>
-  <script type="module" src="js/app.js?v=20261214c"></script>
+  <script type="module" src="js/app.js?v=20261217a"></script>
 </body>
 </html>
