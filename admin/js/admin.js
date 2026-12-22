@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261222g';
+} from './gas-firebase.js?v=20261222i';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261222g';
+import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261222i';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222g';
+} from './evaluate.js?v=20261222i';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -1227,6 +1227,7 @@ async function viewPatient(pid) {
         <button class="btn" id="record">บันทึกค่าแทนคนไข้</button>
         ${isNurse() ? '<button class="btn" id="importOld">นำเข้าข้อมูลเดิม</button>' : ''}
         ${isNurse() ? '<button class="btn" id="edit">แก้ไขข้อมูล</button>' : ''}
+        ${S.role === 'admin' ? '<button class="btn btn-danger" id="delPatient">ลบคนไข้</button>' : ''}
         <button class="btn btn-primary" id="print">พิมพ์ / บันทึก PDF</button></div>
     </div>
     <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<button data-days="${d}" aria-pressed="${d === 30}">${d} วัน</button>`).join('')}</div>
@@ -1264,6 +1265,7 @@ async function viewPatient(pid) {
   let days = 30;
   $('#print').addEventListener('click', () => window.print());
   $('#edit')?.addEventListener('click', () => editPatient(p));
+  $('#delPatient')?.addEventListener('click', () => deletePatientDialog(p));
   $('#record').addEventListener('click', () => recordForPatient(p, () => loadPatientData(p, days)));
   $('#importOld')?.addEventListener('click', () => importOldData(p, () => loadPatientData(p, days)));
   $('#addAppt').addEventListener('click', async () => { if (await apptDialog({ patient: p })) loadPatientAppts(p); });
@@ -1715,11 +1717,68 @@ async function editPatient(p) {
 // ============================================================
 // ผู้ใช้งานระบบ (Admin)
 // ============================================================
+// ---------- LINE กลุ่มแจ้งเตือน (ผู้ดูแลระบบ) ----------
+async function drawStaffGroup(op, extra = {}) {
+  const box = $('#grpBody');
+  if (!box) return;
+  let st;
+  try { st = await call('staffGroup', { op: op || 'status', ...extra }); } catch (err) { toast(errMsg(err)); if (op) return drawStaffGroup(); box.innerHTML = `<span class="muted">${esc(errMsg(err))}</span>`; return; }
+  if (op === 'test') toast('ส่งข้อความทดสอบเข้ากลุ่มแล้ว');
+  if (!st.configured) {
+    box.innerHTML = `<p class="small">ยังไม่ได้ตั้งค่า LINE OA สำหรับเจ้าหน้าที่ · ใส่ <code>STAFF_BOT_CHANNEL_ID</code> และ <code>STAFF_BOT_CHANNEL_SECRET</code> ใน Script properties ก่อน</p>`;
+    return;
+  }
+  const chk = (k, label) => `<label><input type="checkbox" data-galert="${k}" ${st.alerts.includes(k) ? 'checked' : ''}>${label}</label>`;
+  box.innerHTML = st.linked ? `
+    <p><span class="tag normal">ผูกแล้ว</span> ${st.groupName ? `กลุ่ม <b>${esc(st.groupName)}</b>` : ''}</p>
+    <div class="field">ส่งเข้ากลุ่มเมื่อ<div class="checks">${chk('reg', 'มีคนไข้รออนุมัติ')}${chk('critical', 'มีค่าวิกฤต / อินซูลินไม่ตรง')}</div></div>
+    <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm" id="gTest">ส่งข้อความทดสอบ</button><button class="btn btn-sm" id="gCode">ผูกกลุ่มใหม่</button><button class="btn btn-sm" id="gUnlink">ยกเลิกการผูก</button></div>`
+    : `<p class="small">ยังไม่ได้ผูกกลุ่ม · เชิญ LINE OA ของเจ้าหน้าที่เข้ากลุ่ม แล้วกดปุ่มด้านล่าง</p>
+    <button class="btn btn-primary btn-sm" id="gCode">สร้างรหัสผูกกลุ่ม</button>`;
+  $('#gCode')?.addEventListener('click', async () => {
+    try {
+      const { code } = await call('staffGroup', { op: 'code' });
+      await modal('รหัสผูกกลุ่ม', `<p>พิมพ์ข้อความนี้ในกลุ่ม LINE ภายใน 10 นาที</p>
+        <p style="font-size:26px;font-weight:800;text-align:center;letter-spacing:2px;margin:10px 0">ผูกกลุ่ม ${esc(code)}</p>
+        <p class="muted small">OA จะตอบในกลุ่มว่า "ผูกกลุ่มแจ้งเตือนสำเร็จ" แล้วกดรีเฟรชหน้านี้</p>`, [['ปิด', 'ok', 'btn-primary']]);
+      drawStaffGroup();
+    } catch (err) { toast(errMsg(err)); }
+  });
+  $('#gTest')?.addEventListener('click', () => drawStaffGroup('test'));
+  $('#gUnlink')?.addEventListener('click', () => drawStaffGroup('unlink'));
+  $$('[data-galert]').forEach((c) => c.addEventListener('change', () => drawStaffGroup('alerts', { alerts: $$('[data-galert]').filter((x) => x.checked).map((x) => x.dataset.galert) })));
+}
+
+// ลบคนไข้ (ใช้ลบคนไข้ทดสอบ) — แสดงจำนวนข้อมูลที่จะถูกลบ และให้พิมพ์ HN ยืนยัน
+async function deletePatientDialog(p) {
+  let pre;
+  try { pre = await call('deletePatient', { patientId: p.id, op: 'preview' }); } catch (err) { toast(errMsg(err)); return; }
+  const C = pre.counts;
+  const rows = [['ค่าที่บันทึก', C.vitals], ['บันทึกอาหาร', C.meals], ['รูปภาพ', C.files], ['นัดหมาย', C.appointments],
+    ['บันทึกทางการพยาบาล', C.nurseNotes], ['ประวัติเซนเซอร์ CGM', C.cgmSensors], ['คำขอลงทะเบียน / การผูก LINE', C.registrations]];
+  const { action, form } = await modal('ลบคนไข้', `
+    <div class="alert-bar critical" style="position:static">ลบแล้วกู้คืนไม่ได้ · ใช้สำหรับลบคนไข้ทดสอบเท่านั้น</div>
+    <p><b>${esc(pre.name)}</b> · HN ${esc(pre.hn)}</p>
+    <table><tbody>${rows.map(([k, n]) => `<tr><td>${k}</td><td style="text-align:right"><b>${n}</b> รายการ</td></tr>`).join('')}</tbody></table>
+    <p class="small muted">ถ้าคนไข้คนนี้ผูก LINE ไว้ เปิดแอปครั้งต่อไปจะต้องลงทะเบียนใหม่ · ประวัติการลบยังเก็บไว้ในบันทึกระบบ (auditLogs)</p>
+    <label class="field"><span>พิมพ์ HN <b>${esc(pre.hn)}</b> เพื่อยืนยัน</span><input name="confirmHn" autocomplete="off" required></label>`,
+  [['ยกเลิก', 'cancel'], ['ลบถาวร', 'ok', 'btn-danger']]);
+  if (action !== 'ok') return;
+  if (form.confirmHn.value.trim() !== String(pre.hn)) { toast('HN ไม่ตรง ยังไม่ได้ลบ'); return; }
+  try {
+    await call('deletePatient', { patientId: p.id, op: 'delete', confirmHn: form.confirmHn.value.trim() });
+    toast(`ลบ ${pre.name} แล้ว`);
+    location.hash = '#/patients';
+  } catch (err) { toast(errMsg(err)); }
+}
+
 async function viewStaff() {
   shell('staff', `
     <div class="page-head"><div><h1>ผู้ใช้งานระบบ</h1><span class="sub">เจ้าหน้าที่ที่เข้าหลังบ้านได้</span></div><button class="btn btn-primary" id="add">เพิ่มผู้ใช้งาน</button></div>
+    <section class="panel" id="grpPanel"><div class="panel-head"><h2>LINE กลุ่มแจ้งเตือนเจ้าหน้าที่</h2></div><div class="m-body" style="max-height:none" id="grpBody"><span class="muted">กำลังโหลด…</span></div></section>
     <section class="panel"><div class="table-wrap"><table><thead><tr><th>ชื่อ</th><th>บทบาท</th><th>เข้าระบบด้วย</th><th>LINE แจ้งเตือน</th><th>สถานะ</th><th></th></tr></thead>
     <tbody id="sBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
+  drawStaffGroup();
   const snap = await getDocs(collection(db, 'staff'));
   const list = snap.docs.map((d) => ({ uid: d.id, ...d.data() })).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'th'));
   $('#sBody').innerHTML = list.map((s) => `<tr>
