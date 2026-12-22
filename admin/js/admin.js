@@ -6,13 +6,13 @@ import {
   initializeApp, getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail,
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
-  getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch,
-} from './gas-firebase.js?v=20261222e';
+  getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
+} from './gas-firebase.js?v=20261222f';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261222e';
+import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261222f';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222e';
+} from './evaluate.js?v=20261222f';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -231,11 +231,16 @@ onAuthStateChanged(auth, async (user) => {
   startRegWatch();
 });
 
+// function (ไม่ใช่ const) เพื่อให้เรียกได้ตั้งแต่ตอนโหลดหน้า
+function lastLoginId() { try { return localStorage.getItem('tm-last-login') || ''; } catch { return ''; } }
+function rememberPref() { try { return localStorage.getItem('tm-remember') !== '0'; } catch { return true; } }
+
 function viewLogin() {
   $app.innerHTML = `<div class="center"><form class="login" id="login">
     <div class="brand"><span class="logo">${ICON.logo}</span><span>${APP_NAME}<small>${HOSP || 'หลังบ้าน · Telemedicine'}</small></span></div>
-    <label class="field">อีเมล<input name="email" type="email" autocomplete="username" required></label>
+    <label class="field">รหัสพนักงาน หรืออีเมล<input name="email" type="text" autocomplete="username" autocapitalize="characters" spellcheck="false" required value="${esc(lastLoginId())}"></label>
     <label class="field">รหัสผ่าน<input name="password" type="password" autocomplete="current-password" required></label>
+    <label class="check"><input type="checkbox" name="remember" ${rememberPref() ? 'checked' : ''}><span>จำการเข้าสู่ระบบในเครื่องนี้ (ไม่ต้องเข้าใหม่ทุกครั้งที่ปิดหน้า)</span></label>
     <p class="err" id="err" hidden></p>
     <button class="btn btn-primary" type="submit">เข้าสู่ระบบ</button>
     <button class="btn" type="button" id="forgot">ลืมรหัสผ่าน</button></form></div>`;
@@ -244,7 +249,12 @@ function viewLogin() {
     const f = e.currentTarget;
     const btn = f.querySelector('button[type="submit"]');
     btn.disabled = true; btn.textContent = 'กำลังเข้าสู่ระบบ…';
-    try { await signInWithEmailAndPassword(auth, f.email.value.trim(), f.password.value); }
+    const id = f.email.value.trim();
+    try {
+      setRememberLogin(f.remember.checked);
+      try { localStorage.setItem('tm-last-login', id); localStorage.setItem('tm-remember', f.remember.checked ? '1' : '0'); } catch { /* ignore */ }
+      await signInWithEmailAndPassword(auth, id, f.password.value);
+    }
     catch (err) { $('#err').textContent = errMsg(err); $('#err').hidden = false; btn.disabled = false; btn.textContent = 'เข้าสู่ระบบ'; }
   });
   $('#forgot').addEventListener('click', () => {
@@ -1708,16 +1718,30 @@ async function editPatient(p) {
 async function viewStaff() {
   shell('staff', `
     <div class="page-head"><div><h1>ผู้ใช้งานระบบ</h1><span class="sub">เจ้าหน้าที่ที่เข้าหลังบ้านได้</span></div><button class="btn btn-primary" id="add">เพิ่มผู้ใช้งาน</button></div>
-    <section class="panel"><div class="table-wrap"><table><thead><tr><th>ชื่อ</th><th>บทบาท</th><th>อีเมล</th><th>LINE แจ้งเตือน</th><th>สถานะ</th><th></th></tr></thead>
+    <section class="panel"><div class="table-wrap"><table><thead><tr><th>ชื่อ</th><th>บทบาท</th><th>เข้าระบบด้วย</th><th>LINE แจ้งเตือน</th><th>สถานะ</th><th></th></tr></thead>
     <tbody id="sBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
   const snap = await getDocs(collection(db, 'staff'));
   const list = snap.docs.map((d) => ({ uid: d.id, ...d.data() })).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'th'));
   $('#sBody').innerHTML = list.map((s) => `<tr>
     <td><div style="font-weight:600">${esc(s.name)}</div><div class="muted small">${esc(s.title || '')}</div></td>
-    <td><span class="tag blue">${ROLE_TEXT[s.role] || s.role}</span></td><td class="muted">${esc(s.email || '')}</td>
+    <td><span class="tag blue">${ROLE_TEXT[s.role] || s.role}</span></td><td>${s.empId ? `<div><b>${esc(s.empId)}</b> <span class="muted small">รหัสพนักงาน</span></div>` : ''}${s.email ? `<div class="muted small">${esc(s.email)}</div>` : ''}</td>
     <td>${s.lineUserId ? `<span class="tag normal">ผูกแล้ว</span> <span class="muted small">${esc(s.lineName || '')}</span>` : '<span class="muted">–</span>'}</td>
     <td>${s.active ? '<span class="tag normal">ใช้งาน</span>' : '<span class="tag info">ปิดใช้งาน</span>'}</td>
-    <td style="text-align:right">${s.uid !== S.user.uid ? `<button class="btn btn-sm" data-toggle="${s.uid}" data-active="${s.active ? 'false' : 'true'}">${s.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</button>` : ''}</td></tr>`).join('');
+    <td style="text-align:right"><button class="btn btn-sm" data-login="${s.uid}">รหัสเข้าระบบ</button> ${s.uid !== S.user.uid ? `<button class="btn btn-sm" data-toggle="${s.uid}" data-active="${s.active ? 'false' : 'true'}">${s.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</button>` : ''}</td></tr>`).join('');
+  $$('[data-login]').forEach((b) => b.addEventListener('click', async () => {
+    const st = list.find((x) => x.uid === b.dataset.login);
+    const { action, form } = await modal(`รหัสเข้าระบบ · ${st.name}`, `
+      <div class="grid2"><label class="field">รหัสพนักงาน<input name="empId" maxlength="20" autocapitalize="characters" value="${esc(st.empId || '')}" placeholder="เช่น 12345"></label>
+        <label class="field">อีเมล (ไม่บังคับ)<input name="email" type="email" value="${esc(st.email || '')}"></label></div>
+      <label class="field">ตั้งรหัสผ่านใหม่ (เว้นว่าง = ใช้รหัสเดิม)<input name="password" type="text" minlength="8" placeholder="อย่างน้อย 8 ตัว"></label>
+      <p class="muted small">ใช้รหัสพนักงานหรืออีเมลอย่างใดอย่างหนึ่งเข้าระบบได้ ต้องมีอย่างน้อย 1 อย่าง</p>`,
+    [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+    if (action !== 'ok') return;
+    try {
+      await call('updateStaffLogin', { uid: st.uid, empId: form.empId.value, email: form.email.value, password: form.password.value });
+      toast(form.password.value ? 'บันทึกแล้ว · แจ้งรหัสผ่านใหม่ให้ผู้ใช้' : 'บันทึกแล้ว'); viewStaff();
+    } catch (err) { toast(errMsg(err)); }
+  }));
   $$('[data-toggle]').forEach((b) => b.addEventListener('click', async () => {
     try { await call('setStaffActive', { uid: b.dataset.toggle, active: b.dataset.active === 'true' }); viewStaff(); } catch (err) { toast(errMsg(err)); }
   }));
@@ -1725,13 +1749,15 @@ async function viewStaff() {
     const { action, form } = await modal('เพิ่มผู้ใช้งาน', `
       <div class="grid2"><label class="field">ชื่อ-นามสกุล<input name="name" required></label><label class="field">ตำแหน่ง<input name="title" placeholder="เช่น พยาบาล Tele / อายุรแพทย์"></label></div>
       <label class="field">บทบาท<select name="role"><option value="nurse">พยาบาล</option><option value="doctor">แพทย์</option><option value="admin">ผู้ดูแลระบบ</option></select></label>
-      <label class="field">อีเมล (ใช้ login)<input name="email" type="email" required></label>
+      <div class="grid2"><label class="field">รหัสพนักงาน (ใช้ login)<input name="empId" maxlength="20" autocapitalize="characters" placeholder="เช่น 12345"></label>
+        <label class="field">อีเมล (ไม่บังคับ)<input name="email" type="email"></label></div>
+      <p class="muted small">ใส่รหัสพนักงานหรืออีเมลอย่างน้อย 1 อย่าง ใช้อย่างใดอย่างหนึ่งเข้าระบบได้</p>
       <label class="field">รหัสผ่านชั่วคราว (อย่างน้อย 8 ตัว)<input name="password" type="text" minlength="8" required></label>
-      <p class="muted small">แจ้งให้ผู้ใช้เปลี่ยนรหัสผ่านเองด้วยปุ่ม "ลืมรหัสผ่าน" ในหน้า login</p>`,
+      <p class="muted small">ลืมรหัสผ่าน: ผู้ดูแลระบบกด "รหัสเข้าระบบ" ในหน้านี้เพื่อตั้งรหัสใหม่ให้</p>`,
     [['ยกเลิก', 'cancel'], ['สร้างบัญชี', 'ok', 'btn-primary']]);
     if (action !== 'ok') return;
     try {
-      await call('createStaff', { name: form.name.value, title: form.title.value, role: form.role.value, email: form.email.value, password: form.password.value });
+      await call('createStaff', { name: form.name.value, title: form.title.value, role: form.role.value, empId: form.empId.value, email: form.email.value, password: form.password.value });
       toast('สร้างบัญชีแล้ว'); viewStaff();
     } catch (err) { toast(errMsg(err)); }
   });

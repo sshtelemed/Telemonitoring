@@ -23,7 +23,15 @@ const reviver = (k, v) => (v && typeof v === 'object' && v.__ts !== undefined &&
 // ---------- API ----------
 let session = null; // { token, uid, role, email, patientId }
 let lastLineAuth = null;
-try { session = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch { session = null; }
+// "จำการเข้าสู่ระบบ": เก็บใน localStorage (ปิดหน้าแล้วเปิดใหม่ยังอยู่) ไม่งั้นเก็บแค่ในแท็บนี้
+let remember = false;
+try { remember = localStorage.getItem(SESSION_KEY + ':remember') === '1'; } catch { remember = false; }
+const store = () => (remember ? localStorage : sessionStorage);
+export function setRememberLogin(on) {
+  remember = !!on;
+  try { localStorage.setItem(SESSION_KEY + ':remember', remember ? '1' : '0'); } catch { /* ignore */ }
+}
+try { session = JSON.parse(sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY) || 'null'); } catch { session = null; }
 
 async function post(body) {
   if (!GAS_URL || GAS_URL.startsWith('PASTE')) throw new Error('ยังไม่ได้ใส่ GAS_URL ในไฟล์ config.js');
@@ -92,7 +100,10 @@ async function api(action, payload = {}) {
 
 function saveSession(s) {
   session = s;
-  try { s ? sessionStorage.setItem(SESSION_KEY, JSON.stringify(s)) : sessionStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
+  try {
+    sessionStorage.removeItem(SESSION_KEY); localStorage.removeItem(SESSION_KEY);
+    if (s) store().setItem(SESSION_KEY, JSON.stringify(s));
+  } catch { /* ignore */ }
 }
 function clearSession() {
   const had = !!session;
