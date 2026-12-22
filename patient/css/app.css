@@ -416,3 +416,17 @@ html, body { background: linear-gradient(180deg, #CFE6F2 0px, #E4F1F8 180px, var
 .lang-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 34px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-strong);
   background: rgba(255,255,255,.85); color: var(--deep); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 html[lang="ja"] body { font-family: 'Kanit', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', system-ui, sans-serif; }
+
+/* ขอเลื่อนนัด */
+.appt-card { flex-wrap: wrap; }
+.resched-btn { flex-basis: 100%; min-height: 40px; border-radius: 12px; border: 1px solid #A9D3EA; background: #fff; color: var(--deep); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+.resched-btn:active { background: var(--tint); }
+
+/* ลบรายการที่บันทึกผิด */
+.del-btn { flex: none; width: 36px; height: 36px; border: none; background: transparent; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; margin-left: -4px; }
+.del-btn:active { background: #F3F4F6; }
+.del-btn.wide { width: auto; gap: 6px; padding: 0 10px; font: inherit; font-size: 13px; color: #8A3030; border: 1px solid #EBC7C7; background: #fff; }
+.d-del { display: flex; justify-content: flex-end; margin-top: 2px; }
+.del-what { display: flex; flex-direction: column; gap: 2px; background: #F6F8FA; border-radius: 12px; padding: 10px 12px; width: 100%; font-size: 15px; }
+.del-what .muted { font-size: 13px; }
+.overlay-card .actions.row2 { grid-template-columns: 1fr 1fr; }

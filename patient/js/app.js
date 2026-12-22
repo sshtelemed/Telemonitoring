@@ -7,14 +7,14 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
   getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth,
-} from './gas-firebase.js?v=20261222n';
+} from './gas-firebase.js?v=20261222p';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261222n';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261222p';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222n';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261222n';
+} from './evaluate.js?v=20261222p';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261222p';
 initI18n();
 
 const APP_NAME = 'Telemonitoring';
@@ -48,6 +48,17 @@ const LEVEL_TEXT = { normal: 'อยู่ในเกณฑ์', warning: 'ผ�
 const LEVEL_SHORT = { normal: 'ปกติ', warning: 'เฝ้าระวัง', critical: 'วิกฤต' };
 const SOURCE_TEXT = { manual: 'พิมพ์เอง', photo: 'ถ่ายรูปอุปกรณ์', staff: 'เจ้าหน้าที่บันทึกให้', import: 'ข้อมูลจากระบบเดิม' };
 // ป้ายบอกที่มา แสดงเฉพาะค่าที่คนไข้ไม่ได้บันทึกเอง (กันสับสนว่าค่ามาจากไหน)
+// ลบรายการที่บันทึกผิดเอง: เฉพาะที่คนไข้บันทึกเอง ภายใน 7 วันหลังบันทึก (เซิร์ฟเวอร์ตรวจซ้ำ)
+const DEL_DAYS = 7;
+const DEL = new Map();
+const canDelete = (v) => !!v && !!state.uid && v.enteredBy === state.uid && v.source !== 'staff' && v.source !== 'import'
+  && Date.now() - toDate(v.createdAt || v.takenAt).getTime() < DEL_DAYS * 86400000;
+function delBtn(col, id, v) {
+  if (!id || !canDelete(v)) return '';
+  const when = toDate(col === 'meals' ? v.eatenAt : v.takenAt);
+  DEL.set(id, { col, text: col === 'meals' ? `อาหารมื้อ${mealLabel(v.meal)}` : vitalPlain(v), when });
+  return `<button type="button" class="del-btn" data-del="${esc(id)}" aria-label="ลบรายการนี้">${ICON.trash()}</button>`;
+}
 const srcBadge = (v) => (v.source === 'staff' || v.source === 'import' ? ` <span class="src-badge">${SOURCE_TEXT[v.source]}</span>` : '');
 const U = (type) => VITAL_TYPES[type]?.unit || '';
 const slotLabel = (id) => GLUCOSE_SLOTS.find((s) => s.id === id)?.label || INSULIN_SLOTS.find((s) => s.id === id)?.label || 'ไม่ระบุ';
@@ -88,6 +99,38 @@ function langSheet() {
   ov.querySelector('#langClose').addEventListener('click', close);
   ov.querySelectorAll('[data-lang]').forEach((b) => b.addEventListener('click', () => { close(); chooseLang(b.dataset.lang); }));
 }
+
+function askDelete(id) {
+  const it = DEL.get(id);
+  if (!it) return;
+  const ov = document.createElement('div');
+  ov.className = 'overlay';
+  ov.innerHTML = `<div class="overlay-card"><b>ลบรายการนี้?</b>
+    <div class="del-what"><span data-notr>${esc(it.text)}</span><span class="muted">${esc(fmtDay(it.when))} · ${esc(fmtTime(it.when))} น.</span></div>
+    <p class="hint">ลบแล้วกู้คืนไม่ได้ หากต้องการบันทึกค่าที่ถูกต้อง ให้บันทึกใหม่ได้เลยค่ะ</p>
+    <div class="actions row2"><button class="btn btn-outline" id="delNo">ยกเลิก</button><button class="btn btn-danger" id="delYes">ลบ</button></div></div>`;
+  document.body.appendChild(ov);
+  const close = () => ov.remove();
+  ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
+  ov.querySelector('#delNo').addEventListener('click', close);
+  ov.querySelector('#delYes').addEventListener('click', async (e) => {
+    const b = e.currentTarget; b.disabled = true; b.textContent = 'กำลังลบ…';
+    try {
+      await callFn('deleteMyEntry', { col: it.col, id });
+      DEL.delete(id); close(); toast('ลบเรียบร้อย');
+      if (it.col === 'vitals') {
+        try { const ps = await getDoc(doc(db, 'patients', state.patientId)); if (ps.exists()) state.patient = { ...state.patient, ...ps.data() }; } catch { /* ใช้ค่าเดิม */ }
+      }
+      go(state.view);
+    } catch (err) { b.disabled = false; b.textContent = 'ลบ'; toast(err.message || 'ลบไม่สำเร็จ'); }
+  });
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-del]');
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  askDelete(b.dataset.del);
+}, true);
 
 function render(html) {
   $app.innerHTML = html;
@@ -135,6 +178,7 @@ function vitalPlain(v) { return vitalText(v).replace(/<[^>]+>/g, ''); }
 const svg = (paths, color = 'currentColor', size = 22, w = 1.9) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 const ICON = {
+  trash: (c = '#8A94A6') => svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>', c, 18),
   pulse: (c, s) => svg('<path d="M3 12h4l2-5 4 10 2-5h6"/>', c, s, 2.2),
   back: (c = '#303133') => svg('<path d="M15 5l-7 7 7 7"/>', c),
   home: (c) => svg('<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>', c),
@@ -544,10 +588,28 @@ async function viewHome() {
     const snap = await getDocs(q);
     const rows = snap.docs.map((d) => {
       const v = d.data();
-      return `<div class="list-row"><span class="dot ${v.level || 'pending'}"></span><span class="grow">${vitalText(v)}${srcBadge(v)}</span><span class="time">${fmtTime(toDate(v.takenAt))}</span></div>`;
+      return `<div class="list-row"><span class="dot ${v.level || 'pending'}"></span><span class="grow">${vitalText(v)}${srcBadge(v)}</span><span class="time">${fmtTime(toDate(v.takenAt))}</span>${delBtn('vitals', d.id, v)}</div>`;
     });
     if ($('#today')) $('#today').innerHTML = rows.join('') || '<div class="empty">ยังไม่มีการบันทึกวันนี้</div>';
   } catch (err) { console.error(err); }
+}
+
+// ปุ่มขอเลื่อนนัด: เปิดแชท OA พร้อมข้อความที่กรอกไว้ให้ คนไข้พิมพ์วันที่สะดวกต่อแล้วกดส่งเอง
+function reschedText(a) {
+  const d = toDate(a.startAt); const p = state.patient || {};
+  const th = [chatTag(), '📅 ขอเลื่อนนัด',
+    `ชื่อ : ${`${p.firstName || ''} ${p.lastName || ''}`.trim() || state.name}`, ...(p.hn ? [`HN : ${p.hn}`] : []),
+    `นัดเดิม : ${APPT_TYPES[a.type] || 'นัดหมาย'}`,
+    `วันที่ : ${d.toLocaleDateString('th-TH', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })} เวลา ${d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })} น.`,
+    ...(a.doctorName ? [`แพทย์ : ${a.doctorName}`] : [])];
+  if (getLang() === 'th') return [...th, 'วัน/เวลาที่สะดวก : '].join('\n');
+  const local = [`📅 ${T('ขอเลื่อนนัด')}`, `${T('นัดเดิม')} : ${T(APPT_TYPES[a.type] || 'นัดหมาย')} · ${d.toLocaleDateString(LOCALE(), { day: 'numeric', month: 'short', year: 'numeric' })} ${fmtTime(d)}`,
+    `${T('วัน/เวลาที่สะดวก')} : `];
+  return [...th, '', '— ' + getLang().toUpperCase() + ' —', ...local].join('\n');
+}
+const reschedBtn = (a, i) => `<button type="button" class="resched-btn" data-resched="${i}">ขอเลื่อนนัด</button>`;
+function bindResched(list) {
+  $$('[data-resched]').forEach((b) => b.addEventListener('click', () => openNurseChat(reschedText(list[Number(b.dataset.resched)]))));
 }
 
 const APPT_TYPES = { doctor: 'พบแพทย์ที่โรงพยาบาล', tele: 'พบแพทย์ออนไลน์', cgm: 'ติดตามผล CGM', lab: 'ตรวจแล็บ / เจาะเลือด', nurse: 'พยาบาลโทรติดตาม', other: 'นัดหมาย' };
@@ -564,8 +626,9 @@ async function loadNextAppt() {
     box.innerHTML = `<span class="date-block"><b>${d.getDate()}</b>${esc(fmtMon(d))}</span>
       <div><span class="muted">นัดครั้งถัดไป · ${esc(fmtTime(d))} น.</span><b>${esc(APPT_TYPES[a.type] || 'นัดหมาย')}</b>
       ${a.doctorName ? `<span class="muted">${esc(a.doctorName)}</span>` : ''}${a.note ? `<span class="muted">${esc(a.note)}</span>` : ''}</div>
-      <span class="pill">${left}</span>`;
+      <span class="pill">${left}</span>${reschedBtn(a, 0)}`;
     box.hidden = false;
+    bindResched([a]);
   } catch (err) { console.error(err); }
 }
 
@@ -580,7 +643,7 @@ async function loadTodayMeals(target) {
       try { url = await getDownloadURL(sRef(storage, m.photoPath)); } catch { /* ignore */ }
       return `<div class="list-row">${url ? `<img class="meal-thumb" src="${esc(url)}" alt="รูปอาหารมื้อ${esc(mealLabel(m.meal))}">` : '<span class="meal-thumb"></span>'}
         <span class="grow"><b>${esc(mealLabel(m.meal))}</b><br><span class="muted">${esc(m.caption || '')}</span></span>
-        <span class="time">${fmtTime(toDate(m.eatenAt))}</span></div>`;
+        <span class="time">${fmtTime(toDate(m.eatenAt))}</span>${delBtn('meals', d.id, m)}</div>`;
     }));
     if ($(target)) $(target).innerHTML = rows.join('') || '<div class="empty">ยังไม่ได้บันทึกอาหารวันนี้</div>';
   } catch (err) { console.error(err); }
@@ -1222,7 +1285,8 @@ function detailHtml(v) {
     <div class="d-head"><span>${esc(fmtDay(toDate(v.takenAt)))} · ${esc(fmtTime(toDate(v.takenAt)))}</span><span class="tag ${v.level}">${LEVEL_SHORT[v.level] || ''}</span></div>
     <div class="d-val">${vitalText(v)}${srcBadge(v)}</div>
     ${(v.reasons || []).length ? `<div class="d-why">${esc(v.reasons.join(' · '))}</div>` : ''}
-    ${v.note ? `<div class="d-meta">หมายเหตุ: <span data-notr>${esc(v.note)}</span></div>` : ''}</div>`;
+    ${v.note ? `<div class="d-meta">หมายเหตุ: <span data-notr>${esc(v.note)}</span></div>` : ''}
+    ${canDelete(v) ? `<div class="d-del">${delBtn('vitals', v.id, v).replace('class="del-btn"', 'class="del-btn wide"').replace('</svg></button>', '</svg><span>ลบรายการนี้ (บันทึกผิด)</span></button>')}</div>` : ''}</div>`;
 }
 
 // ============================================================
@@ -1297,20 +1361,21 @@ async function viewAppts() {
     const now = startOfToday().getTime();
     const up = all.filter((a) => a.status === 'scheduled' && toDate(a.startAt).getTime() >= now).sort((a, b) => toDate(a.startAt) - toDate(b.startAt));
     const past = all.filter((a) => !up.includes(a)).sort((a, b) => toDate(b.startAt) - toDate(a.startAt)).slice(0, 20);
-    const card = (a, soon) => {
+    const card = (a, soon, i) => {
       const d = toDate(a.startAt);
       const left = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - now) / 86400000);
       const pill = soon ? (left === 0 ? 'วันนี้' : left === 1 ? 'พรุ่งนี้' : `อีก ${left} วัน`) : (APPT_STATUS_TEXT[a.status] || '');
       return `<section class="appt-card ${soon ? '' : 'past'}"><span class="date-block"><b>${d.getDate()}</b>${esc(fmtMon(d))}</span>
         <div><span class="muted">${esc(fmtWeekday(d))} · ${esc(fmtTime(d))} น.</span><b>${esc(APPT_TYPES[a.type] || 'นัดหมาย')}</b>
         ${a.doctorName ? `<span class="muted">${esc(a.doctorName)}</span>` : ''}${a.note ? `<span class="muted">${esc(a.note)}</span>` : ''}</div>
-        <span class="pill ${a.status === 'no_show' ? 'warn' : ''}">${esc(pill)}</span></section>`;
+        <span class="pill ${a.status === 'no_show' ? 'warn' : ''}">${esc(pill)}</span>${soon ? reschedBtn(a, i) : ''}</section>`;
     };
     $('#apList').innerHTML = `
       <div class="panel-title" style="margin:4px 2px 8px"><h2>นัดที่จะถึง</h2></div>
-      <div style="display:flex;flex-direction:column;gap:10px">${up.map((a) => card(a, true)).join('') || '<div class="panel"><div class="empty">ยังไม่มีนัดครั้งถัดไป</div></div>'}</div>
+      <div style="display:flex;flex-direction:column;gap:10px">${up.map((a, i) => card(a, true, i)).join('') || '<div class="panel"><div class="empty">ยังไม่มีนัดครั้งถัดไป</div></div>'}</div>
       ${past.length ? `<div class="panel-title" style="margin:18px 2px 8px"><h2>นัดที่ผ่านมา</h2></div><div style="display:flex;flex-direction:column;gap:10px">${past.map((a) => card(a, false)).join('')}</div>` : ''}
-      <p class="hint center" style="margin-top:12px">หากไม่สะดวกมาตามนัด กดเมนู "ข้อความ" เพื่อแจ้งพยาบาลค่ะ</p>`;
+      <p class="hint center" style="margin-top:12px">หากไม่สะดวกมาตามนัด กดปุ่ม "ขอเลื่อนนัด" ระบบจะเปิดแชทพร้อมข้อความให้ พิมพ์วันที่สะดวกแล้วกดส่งค่ะ</p>`;
+    bindResched(up);
   } catch (err) { console.error(err); $('#apList').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
 }
 
@@ -1394,7 +1459,7 @@ function symptomTimeline(docs) {
     <div class="sym-row">${v.photoPath ? `<img class="sym-ph" data-ph="${esc(v.photoPath)}" alt="รูปวันที่ ${esc(fmtShort(toDate(v.takenAt)))}">` : '<span class="sym-ph none"></span>'}
       <div class="grow"><div class="time">${esc(fmtDay(toDate(v.takenAt)))} · ${esc(fmtTime(toDate(v.takenAt)))}</div><div>${vitalText(v)}${srcBadge(v)}</div>
       ${(v.reasons || []).length ? `<span class="tag ${v.level}">${esc(v.reasons.join(' · '))}</span>` : ''}
-      ${v.note ? `<div class="muted" data-notr>${esc(v.note)}</div>` : ''}</div></div>`).join('')}</div></section>`;
+      ${v.note ? `<div class="muted" data-notr>${esc(v.note)}</div>` : ''}</div>${delBtn('vitals', v.id, v)}</div>`).join('')}</div></section>`;
 }
 async function loadSymptomPhotos() {
   for (const img of $$('img[data-ph]')) {

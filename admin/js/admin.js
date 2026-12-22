@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261222n';
+} from './gas-firebase.js?v=20261222p';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261222n';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261222p';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222n';
+} from './evaluate.js?v=20261222p';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -1160,6 +1160,11 @@ async function viewPatients() {
 // ============================================================
 // คนไข้รายคน
 // ============================================================
+// สีเส้นความดัน: น้ำเงินเข้ม / ฟ้าอ่อน (ผ่านการตรวจสีสำหรับผู้ที่ตาบอดสี)
+const BP_SYS = '#1D5F96', BP_DIA = '#5FB0E6';
+// ระดับของแต่ละเส้น: จุดตัวบนเป็นสีส้มเฉพาะเมื่อตัวบนเกิน จุดตัวล่างเฉพาะเมื่อตัวล่างเกิน
+const sysLevel = (v, t) => (v >= t.bp.sysCrit || v < t.bp.sysCritLow ? 'critical' : v >= t.bp.sysHigh || v < t.bp.sysLow ? 'warning' : 'normal');
+const diaLevel = (v, t) => (v >= t.bp.diaCrit ? 'critical' : v >= t.bp.diaHigh ? 'warning' : 'normal');
 const LV_COLOR = { warning: '#E08A2A', critical: '#D64545' };
 function niceAxis(lo, hi) {
   if (!(hi > lo)) hi = lo + 1;
@@ -1169,8 +1174,10 @@ function niceAxis(lo, hi) {
   const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
   return { lo: Math.floor(lo / step + 1e-9) * step, hi: Math.ceil(hi / step - 1e-9) * step, step };
 }
-function lineChart({ title, unit, series, lines = [], yMin, yMax, start, end, W = 860, H = 240 }) {
-  const L = 44, R = 14, T = 22, B = 28;
+// valueLabels: แสดงตัวเลขเฉพาะจุดที่เกินเกณฑ์และค่าล่าสุดของแต่ละเส้น (ใช้กับกราฟความดัน)
+// lines[].color / lines[].left: เส้นเกณฑ์สีตามเส้นข้อมูล พร้อมป้ายบอกด้านซ้าย
+function lineChart({ title, unit, series, lines = [], yMin, yMax, start, end, W = 860, H = 240, valueLabels = false }) {
+  const L = 44, R = valueLabels ? 44 : 14, T = 22, B = 28;
   const ax = niceAxis(yMin, yMax); yMin = ax.lo; yMax = ax.hi;
   const x = (t) => L + ((t - start) / Math.max(1, end - start)) * (W - L - R);
   const y = (v) => T + (1 - (v - yMin) / Math.max(1e-9, yMax - yMin)) * (H - T - B);
@@ -1182,6 +1189,10 @@ function lineChart({ title, unit, series, lines = [], yMin, yMax, start, end, W 
   }
   for (const ln of lines) {
     if (ln.v < yMin || ln.v > yMax) continue;
+    if (ln.color) {
+      out += `<line x1="${L}" x2="${W - R}" y1="${y(ln.v)}" y2="${y(ln.v)}" stroke="${ln.color}" stroke-dasharray="5 4" stroke-width="1.3" opacity=".85"/><text x="${L + 6}" y="${y(ln.v) - 5}" font-size="11.5" fill="#34526B">${esc(ln.label)}</text>`;
+      continue;
+    }
     out += `<line x1="${L}" x2="${W - R}" y1="${y(ln.v)}" y2="${y(ln.v)}" stroke="#F0A04B" stroke-dasharray="6 4" stroke-width="1.4"/><text x="${W - R}" y="${y(ln.v) - 4}" font-size="11" fill="#A85A10" text-anchor="end">${esc(ln.label)}</text>`;
   }
   for (const s of series) {
@@ -1191,13 +1202,16 @@ function lineChart({ title, unit, series, lines = [], yMin, yMax, start, end, W 
       const c = LV_COLOR[p.level] || s.color; const abn = !!LV_COLOR[p.level];
       if (abn) out += `<circle class="ring" cx="${cx}" cy="${cy}" r="10" fill="${c}"/>`;
       out += `<circle class="pt" data-v="${p.id}" cx="${cx}" cy="${cy}" r="${abn ? 5 : 3.4}" fill="${abn ? c : '#fff'}" stroke="${abn ? '#fff' : c}" stroke-width="2"><title>${esc(fmtDT(new Date(p.t)))} · ${esc(s.label)} ${p.v} ${esc(unit)}${abn ? ` · ${LEVEL_TEXT[p.level]}` : ''}</title></circle>`;
+      if (valueLabels && abn) out += `<text x="${cx}" y="${(Number(cy) - 10).toFixed(1)}" font-size="12" font-weight="700" fill="${p.level === 'critical' ? '#A92F2F' : '#A85A10'}" text-anchor="middle" pointer-events="none">${p.v}</text>`;
     }
+    const last = s.points[s.points.length - 1];
+    if (valueLabels && last && !LV_COLOR[last.level]) out += `<text x="${(x(last.t) + 9).toFixed(1)}" y="${(y(last.v) + 4).toFixed(1)}" font-size="12.5" font-weight="700" fill="#1F2937" pointer-events="none">${last.v}</text>`;
   }
   for (let i = 0; i <= 4; i++) {
     const t = start + ((end - start) * i) / 4;
     out += `<text x="${x(t)}" y="${H - 8}" font-size="11" fill="#6B7280" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${fmtDate(new Date(t))}</text>`;
   }
-  const legend = `<div class="legend">${series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)}</span>`).join('')}${lines.length ? '<span><i style="background:#F0A04B"></i>เกณฑ์</span>' : ''}<span><i class="abn-dot"></i>ผิดปกติ (คลิกจุดดูรายละเอียด)</span></div>`;
+  const legend = `<div class="legend">${series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)}</span>`).join('')}${lines.length && !lines[0].color ? '<span><i style="background:#F0A04B"></i>เกณฑ์</span>' : ''}<span><i class="abn-dot"></i>${valueLabels ? 'นอกเกณฑ์' : 'ผิดปกติ'} (คลิกจุดดูรายละเอียด)</span></div>`;
   return `${out}</svg>${legend}`;
 }
 
@@ -1329,8 +1343,10 @@ async function loadPatientData(p, days) {
   if (bp.length) {
     const sys = bp.map((v) => v.values.sys); const dia = bp.map((v) => v.values.dia);
     show('bp', lineChart({ title: 'ความดัน', unit: 'mmHg', start, end, yMin: Math.max(0, Math.min(60, ...dia) - 10), yMax: Math.max(180, ...sys) + 10,
-      series: [{ label: 'ตัวบน', color: '#2D7FE0', points: bp.map((v) => pt(v, v.values.sys)) }, { label: 'ตัวล่าง', color: '#7A8CA8', points: bp.map((v) => pt(v, v.values.dia)) }],
-      lines: [{ v: t.bp.sysHigh, label: `${t.bp.sysHigh}` }, { v: t.bp.diaHigh, label: `${t.bp.diaHigh}` }] }),
+      valueLabels: true,
+      series: [{ label: 'ตัวบน', color: BP_SYS, points: bp.map((v) => pt(v, v.values.sys, sysLevel(v.values.sys, t))) },
+        { label: 'ตัวล่าง', color: BP_DIA, points: bp.map((v) => pt(v, v.values.dia, diaLevel(v.values.dia, t))) }],
+      lines: [{ v: t.bp.sysHigh, label: `ตัวบน ไม่เกิน ${t.bp.sysHigh}`, color: BP_SYS }, { v: t.bp.diaHigh, label: `ตัวล่าง ไม่เกิน ${t.bp.diaHigh}`, color: BP_DIA }] }),
     `เฉลี่ย ${Math.round(avg(sys))}/${Math.round(avg(dia))} mmHg · ${bp.length} ครั้ง · ในเกณฑ์ ${pctOk(bp)}%`);
     const withP = bp.filter((v) => v.values.pulse);
     const pul = withP.map((v) => v.values.pulse);
