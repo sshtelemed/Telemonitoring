@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261222i';
+} from './gas-firebase.js?v=20261222k';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261222i';
+import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261222k';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222i';
+} from './evaluate.js?v=20261222k';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -1559,8 +1559,9 @@ async function importOldData(p, done) {
     <label class="field">วางตารางที่คัดลอกจากระบบเดิม
       <textarea name="raw" rows="10" placeholder="ในระบบเดิม ลากคลุมตารางตั้งแต่วันที่แถวแรกถึงแถวสุดท้าย กด Ctrl+C แล้วกด Ctrl+V ที่นี่ (วางต่อกันหลายหน้าได้)"></textarea></label>
     <p class="muted small">ระบบอ่านวันที่ เวลา ค่า และ Remark (เก็บเป็นหมายเหตุ) ให้ดูก่อนยืนยัน · แถวที่เคยนำเข้าแล้วจะถูกข้าม · ไม่ส่งแจ้งเตือนถึงคนไข้หรือพยาบาล</p>`,
-  [['ยกเลิก', 'cancel'], ['อ่านข้อมูล', 'ok', 'btn-primary']]);
+  [['ยกเลิก', 'cancel'], ['ดู / ลบข้อมูลที่นำเข้าแล้ว', 'batches'], ['อ่านข้อมูล', 'ok', 'btn-primary']]);
   const { action, form } = await dlg;
+  if (action === 'batches') { importBatchesDialog(p, done); return; }
   if (action !== 'ok') return;
   const type = form.itype.value;
   const rows = parseOldTable(form.raw.value, type);
@@ -1598,6 +1599,35 @@ async function importOldData(p, done) {
       added += r.added; dupes += r.duplicates;
     }
     toast(`นำเข้าแล้ว ${added} แถว${dupes ? ` · ข้ามที่ซ้ำ ${dupes} แถว` : ''}`);
+    done?.();
+  } catch (err) { toast(errMsg(err)); }
+}
+
+// รอบที่นำเข้าแล้ว: ลบทั้งรอบได้ (เช่น นำเข้าผิดคน)
+async function importBatchesDialog(p, done) {
+  let res;
+  try { res = await call('importBatches', { patientId: p.id }); } catch (err) { toast(errMsg(err)); return; }
+  const TYPE = { bp: 'ความดัน', glucose: 'น้ำตาล' };
+  const d = (ms) => (ms && isFinite(ms) ? fmtDate(new Date(ms)) : '–');
+  const list = res.batches;
+  const { action, form } = await modal(`ข้อมูลที่นำเข้าแล้ว · ${fullName(p)}`, list.length ? `
+    <p class="small">เลือกรอบที่ต้องการลบ (เช่น นำเข้าผิดคน) · ลบเฉพาะค่าที่นำเข้าจากระบบเดิม ค่าที่คนไข้หรือเจ้าหน้าที่บันทึกเองไม่ถูกลบ</p>
+    <table><thead><tr><th></th><th>นำเข้าเมื่อ</th><th>ชนิด</th><th>จำนวน</th><th>ช่วงวันที่วัด</th><th>โดย</th></tr></thead><tbody>
+    ${list.map((b, i) => `<tr><td><input type="radio" name="batch" value="${esc(b.importId)}" ${i === 0 ? 'checked' : ''} aria-label="เลือกรอบนี้"></td>
+      <td>${b.importId === 'legacy' ? '<span class="muted">ก่อนมีระบบแยกรอบ</span>' : esc(b.at ? fmtDT(new Date(b.at)) : '–')}</td>
+      <td>${esc(b.types.map((t) => TYPE[t] || t).join(', '))}</td><td><b>${b.count}</b> ค่า</td><td>${d(b.first)} – ${d(b.last)}</td><td>${esc(b.byName || '–')}</td></tr>`).join('')}
+    </tbody></table>` : '<p class="empty">ยังไม่มีข้อมูลที่นำเข้าจากระบบเดิม</p>',
+  list.length ? [['ปิด', 'cancel'], ['ลบรอบที่เลือก', 'ok', 'btn-danger']] : [['ปิด', 'cancel']]);
+  if (action !== 'ok') return;
+  const id = form.batch?.value || [...form.querySelectorAll('input[name=batch]')].find((x) => x.checked)?.value;
+  const b = list.find((x) => x.importId === id);
+  if (!b) return;
+  const ok = await modal('ยืนยันการลบ', `<p>ลบค่าที่นำเข้า <b>${b.count}</b> ค่า (${esc(b.types.map((t) => TYPE[t] || t).join(', '))}) ของ <b>${esc(fullName(p))}</b> ?</p><p class="small muted">ลบแล้วกู้คืนไม่ได้ ถ้าต้องการ นำเข้าใหม่ให้ถูกคนได้ภายหลัง</p>`,
+    [['ยกเลิก', 'cancel'], ['ลบ', 'ok', 'btn-danger']]);
+  if (ok.action !== 'ok') return;
+  try {
+    const r = await call('importBatches', { patientId: p.id, op: 'undo', importId: b.importId });
+    toast(`ลบข้อมูลนำเข้าแล้ว ${r.removed} ค่า`);
     done?.();
   } catch (err) { toast(errMsg(err)); }
 }
@@ -1728,13 +1758,19 @@ async function drawStaffGroup(op, extra = {}) {
     box.innerHTML = `<p class="small">ยังไม่ได้ตั้งค่า LINE OA สำหรับเจ้าหน้าที่ · ใส่ <code>STAFF_BOT_CHANNEL_ID</code> และ <code>STAFF_BOT_CHANNEL_SECRET</code> ใน Script properties ก่อน</p>`;
     return;
   }
+  // สถานะการเชื่อม OA ช่วยหาสาเหตุเวลาพิมพ์ในกลุ่มแล้วไม่มีอะไรตอบ
+  const lw = st.lastWebhook;
+  const diag = `<div class="small" style="display:grid;gap:4px;margin-bottom:10px">
+    <div>${st.tokenOk ? '✅ เชื่อม OA ได้ (Channel ID / Secret ถูกต้อง)' : '❌ เชื่อม OA ไม่ได้ · ตรวจ STAFF_BOT_CHANNEL_ID / STAFF_BOT_CHANNEL_SECRET (ถ้าออก Secret ใหม่ ต้องใส่ค่าใหม่)'}</div>
+    <div>${lw ? `✅ ได้รับข้อมูลจาก LINE ล่าสุด ${esc(fmtDT(new Date(lw.at)))} (${esc(lw.type)})` : '❌ ยังไม่เคยได้รับข้อมูลจาก LINE · ตรวจ Webhook URL, เปิด Use webhook และ Deploy เป็น New version'}</div></div>`;
   const chk = (k, label) => `<label><input type="checkbox" data-galert="${k}" ${st.alerts.includes(k) ? 'checked' : ''}>${label}</label>`;
-  box.innerHTML = st.linked ? `
+  box.innerHTML = diag + (st.linked ? `
     <p><span class="tag normal">ผูกแล้ว</span> ${st.groupName ? `กลุ่ม <b>${esc(st.groupName)}</b>` : ''}</p>
     <div class="field">ส่งเข้ากลุ่มเมื่อ<div class="checks">${chk('reg', 'มีคนไข้รออนุมัติ')}${chk('critical', 'มีค่าวิกฤต / อินซูลินไม่ตรง')}</div></div>
     <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm" id="gTest">ส่งข้อความทดสอบ</button><button class="btn btn-sm" id="gCode">ผูกกลุ่มใหม่</button><button class="btn btn-sm" id="gUnlink">ยกเลิกการผูก</button></div>`
     : `<p class="small">ยังไม่ได้ผูกกลุ่ม · เชิญ LINE OA ของเจ้าหน้าที่เข้ากลุ่ม แล้วกดปุ่มด้านล่าง</p>
-    <button class="btn btn-primary btn-sm" id="gCode">สร้างรหัสผูกกลุ่ม</button>`;
+    <button class="btn btn-primary btn-sm" id="gCode">สร้างรหัสผูกกลุ่ม</button> <button class="btn btn-sm" id="gRefresh">ตรวจสถานะอีกครั้ง</button>`);
+  $('#gRefresh')?.addEventListener('click', () => drawStaffGroup());
   $('#gCode')?.addEventListener('click', async () => {
     try {
       const { code } = await call('staffGroup', { op: 'code' });
