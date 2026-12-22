@@ -7,14 +7,14 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
   getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth,
-} from './gas-firebase.js?v=20261222f';
+} from './gas-firebase.js?v=20261222g';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261222f';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261222g';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222f';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261222f';
+} from './evaluate.js?v=20261222g';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261222g';
 initI18n();
 
 const APP_NAME = 'Telemonitoring';
