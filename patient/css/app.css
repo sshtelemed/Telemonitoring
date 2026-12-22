@@ -382,19 +382,21 @@ html, body { background: linear-gradient(180deg, #CFE6F2 0px, #E4F1F8 180px, var
 .topbar { background: rgba(255,255,255,.92); backdrop-filter: blur(8px); }
 .avatar { box-shadow: 0 0 0 3px #fff, 0 4px 12px rgba(37,119,179,.25); }
 
-/* ===== หน้าเปิดแอป ===== */
-#splash { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; overflow: hidden;
-  background: linear-gradient(180deg, #CFE6F2 0%, #E6F2F8 38%, #8CCBEA 66%, #3A97D2 86%, #2470AE 100%); transition: opacity .35s ease; }
+/* ===== หน้าเปิดแอป (ฟ้าเข้มเต็มจอ) ===== */
+#splash { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; overflow: hidden; color: #fff;
+  background: radial-gradient(120% 80% at 50% 20%, #4FB2E2 0%, #2E8BCB 40%, #1D5F96 100%); transition: opacity .35s ease; }
 #splash.out { opacity: 0; pointer-events: none; }
-#splash .sp-icon { width: 112px; height: 112px; border-radius: 30px; margin-top: 28vh; display: grid; place-items: center; background: var(--grad);
-  box-shadow: 0 16px 36px rgba(37, 119, 179, .35), inset 0 1px 0 rgba(255,255,255,.35); animation: sp-pop .5s ease both; }
-#splash h1 { margin: 22px 0 2px; font-size: 30px; font-weight: 500; color: #1B5E8F; }
-#splash .sp-hos { font-size: 15px; color: var(--muted); }
-#splash .sp-tag { position: absolute; bottom: calc(204px + env(safe-area-inset-bottom)); font-size: 21px; font-weight: 500; color: #fff; text-shadow: 0 2px 10px rgba(0,60,100,.25); }
-#splash .sp-sub { position: absolute; bottom: calc(178px + env(safe-area-inset-bottom)); font-size: 13px; color: #E6F4FB; }
-#splash .sp-waves { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 22vh; }
-#splash .sp-dots { position: absolute; bottom: calc(48px + env(safe-area-inset-bottom)); display: flex; gap: 8px; }
-#splash .sp-dots i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.5); animation: sp-dot 1.2s ease-in-out infinite; }
+#splash .sp-bub { position: absolute; border-radius: 50%; background: rgba(255,255,255,.08); }
+#splash .b1 { width: 66vw; height: 66vw; max-width: 300px; max-height: 300px; left: -20vw; top: -7vh; }
+#splash .b2 { width: 46vw; height: 46vw; max-width: 210px; max-height: 210px; right: -13vw; top: 17vh; }
+#splash .b3 { width: 82vw; height: 82vw; max-width: 380px; max-height: 380px; right: -30vw; bottom: -17vh; }
+#splash .sp-icon { width: 110px; height: 110px; border-radius: 32px; margin-top: 32vh; display: grid; place-items: center; background: #fff;
+  box-shadow: 0 18px 40px rgba(0,30,60,.3); animation: sp-pop .5s ease both; position: relative; }
+#splash h1 { margin: 26px 0 4px; font-size: 32px; font-weight: 500; letter-spacing: .3px; color: #fff; position: relative; }
+#splash .sp-hos { font-size: 15px; font-weight: 300; color: #D8EEFA; position: relative; }
+#splash .sp-tag { position: absolute; bottom: calc(120px + env(safe-area-inset-bottom)); font-size: 18px; font-weight: 400; color: #fff; opacity: .95; }
+#splash .sp-dots { position: absolute; bottom: calc(70px + env(safe-area-inset-bottom)); display: flex; gap: 8px; }
+#splash .sp-dots i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.45); animation: sp-dot 1.2s ease-in-out infinite; }
 #splash .sp-dots i:nth-child(2) { animation-delay: .2s; } #splash .sp-dots i:nth-child(3) { animation-delay: .4s; }
 @keyframes sp-pop { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes sp-dot { 0%, 100% { background: rgba(255,255,255,.45); } 50% { background: #fff; } }
