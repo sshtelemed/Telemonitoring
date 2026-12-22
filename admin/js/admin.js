@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261222k';
+} from './gas-firebase.js?v=20261222m';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME } from './config.js?v=20261222k';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261222m';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222k';
+} from './evaluate.js?v=20261222m';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -747,6 +747,7 @@ const dateInput = (d) => localInput(d).slice(0, 10);
 /** นัดที่เลยวันแล้วแต่ยังไม่บันทึกผล */
 const isOverdue = (a) => a.status === 'scheduled' && toDate(a.startAt).getTime() < startOfDay().getTime();
 function remindText(a) {
+  if (!APPT_REMINDERS) return '';
   if (a.remind === false) return '<div class="muted small">ไม่ส่ง LINE เตือน</div>';
   if (a.reminderSentAt) return `<div class="small" style="color:var(--green)">เตือนทาง LINE แล้ว ${esc(fmtDT(toDate(a.reminderSentAt)))}</div>`;
   if (a.reminderError) return `<div class="small" style="color:var(--orange)">${esc(a.reminderError)}</div>`;
@@ -782,7 +783,7 @@ async function apptDialog({ patient = null, appt = null, reschedule = false, pat
       <label class="field">ประเภท<select name="type">${Object.entries(APPT_TYPES).map(([k, l]) => `<option value="${k}" ${base.type === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
     <label class="field">แพทย์<select name="doctor"><option value="">ไม่ระบุ</option>${doctors.map((d) => `<option value="${esc(d.uid)}" ${(base.doctorId || (!isNurse() ? S.user.uid : '')) === d.uid ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
     <label class="field">หมายเหตุ (ไม่บังคับ)<input name="note" maxlength="300" value="${esc(reschedule ? '' : base.note || '')}" placeholder="${reschedule ? 'เหตุผลที่เลื่อน เช่น คนไข้ติดธุระ' : 'เช่น งดน้ำงดอาหารก่อนเจาะเลือด'}"></label>
-    <label class="checks"><label><input type="checkbox" name="remind" ${base.remind === false ? '' : 'checked'}>ส่ง LINE แจ้งเตือนคนไข้ 1 วันก่อนนัด</label></label>`,
+    ${APPT_REMINDERS ? `<label class="checks"><label><input type="checkbox" name="remind" ${base.remind === false ? '' : 'checked'}>ส่ง LINE แจ้งเตือนคนไข้ 1 วันก่อนนัด</label></label>` : ''}`,
   [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
   if (action !== 'ok') return false;
   let pid = who?.id;
@@ -794,7 +795,7 @@ async function apptDialog({ patient = null, appt = null, reschedule = false, pat
   }
   const startAt = new Date(form.when.value);
   if (Number.isNaN(startAt.getTime())) { toast('กรุณาใส่วันเวลานัด'); return false; }
-  const data = { startAt: Timestamp.fromDate(startAt), type: form.type.value, doctorId: form.doctor.value || '', note: form.note.value.trim(), remind: form.remind.checked };
+  const data = { startAt: Timestamp.fromDate(startAt), type: form.type.value, doctorId: form.doctor.value || '', note: form.note.value.trim(), remind: form.remind ? form.remind.checked : base.remind !== false };
   try {
     if (reschedule) {
       // หมายเหตุในหน้าเลื่อนนัด = เหตุผลที่เลื่อน (เก็บที่นัดเดิม) ส่วนนัดใหม่ใช้หมายเหตุเดิมของนัด
@@ -871,7 +872,7 @@ const AF = { range: 'today', status: 'all', doctor: 'all', from: null, to: null 
 async function viewAppointments() {
   shell('appointments', `
     <div class="page-head"><div><h1>นัดหมาย</h1><span class="sub" id="apSub"></span></div>
-      <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">${isNurse() ? '<button class="btn" id="apRemind">ส่ง LINE เตือนนัดพรุ่งนี้</button>' : ''}<button class="btn" id="apCsv">ส่งออก Excel</button><button class="btn" id="apPrint">พิมพ์</button><button class="btn btn-primary" id="apAdd">+ เพิ่มนัด</button></div></div>
+      <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">${isNurse() && APPT_REMINDERS ? '<button class="btn" id="apRemind">ส่ง LINE เตือนนัดพรุ่งนี้</button>' : ''}<button class="btn" id="apCsv">ส่งออก Excel</button><button class="btn" id="apPrint">พิมพ์</button><button class="btn btn-primary" id="apAdd">+ เพิ่มนัด</button></div></div>
     <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${Object.entries(APPT_RANGES).map(([k, [l]]) => `<button data-range="${k}" aria-pressed="${AF.range === k}">${l}</button>`).join('')}
       <button data-range="custom" aria-pressed="${AF.range === 'custom'}">เลือกวันที่</button></div>
     <div class="filters no-print">
@@ -1219,7 +1220,7 @@ async function viewPatient(pid) {
         <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${p.source === 'staff' && p.status !== 'active' ? '' : metrics.map((x) => `<span class="tag blue">${esc(METRIC_TEXT[x])}</span>`).join('')}
           ${(p.programs || []).filter((x) => x === 'food' || x === 'cgm').map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x])}</span>`).join('')}
           ${p.status === 'active' ? '<span class="tag normal">ผูก LINE แล้ว</span>' : p.source === 'staff' ? '<span class="tag blue">ติดตามทางหลังบ้าน (ไม่ใช้แอป)</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</div>
-        <div class="small" id="nextAppt" style="margin-top:6px"></div>
+        <div class="small" id="nextAppt" data-np style="margin-top:6px"></div>
         ${RX.length ? `<div class="small" style="margin-top:6px"><b>อินซูลินที่สั่ง:</b> ${RX.map((r) => `${esc(insulinName(r))} ${r.units} ยูนิต (${esc(r.slots.map(slotLabel).join(', '))})`).join(' · ')}</div>` : ''}</div></div>
       <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
         ${cgm.linxUrl ? `<a class="btn" href="${esc(cgm.linxUrl)}" target="_blank" rel="noopener noreferrer">เปิดกราฟ CGM ใน LinX</a>` : ''}
@@ -1246,7 +1247,7 @@ async function viewPatient(pid) {
     ${(p.programs || []).includes('cgm') ? `<section class="panel" id="cgmPanel"><div class="panel-head"><h2>ประวัติการติดเซนเซอร์ CGM</h2>
       <span style="display:flex;gap:8px;align-items:center"><span class="muted small" id="cgmSum"></span>${isNurse() ? '<button class="btn btn-sm btn-primary no-print" id="addSensor">+ ติดเซนเซอร์รอบใหม่</button>' : ''}</span></div>
       <div class="table-wrap" id="cgmList"><div class="empty">กำลังโหลด…</div></div></section>` : ''}
-    <section class="panel"><div class="panel-head"><h2>นัดหมาย</h2><span class="muted small" id="apptSum"></span></div>
+    <section class="panel no-print"><div class="panel-head"><h2>นัดหมาย</h2><span class="muted small" id="apptSum"></span></div>
       <div class="table-wrap" id="apptList"><div class="empty">กำลังโหลด…</div></div></section>
     <section class="panel"><div class="panel-head"><h2>รายการที่บันทึก</h2></div>
       <div class="table-wrap"><table><thead><tr><th>เวลา</th><th>ค่า</th><th>ระดับ</th><th>ที่มา</th><th>การติดตาม</th></tr></thead><tbody id="vBody"></tbody></table></div></section>

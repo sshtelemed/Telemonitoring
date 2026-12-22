@@ -228,7 +228,7 @@ tr.row-warn td { background: #FFFBF4; }
 
 /* ===== มือถือ (จอแคบกว่า 760px) ===== */
 .mtop, .mnav, .mscrim { display: none; }
-@media (max-width: 760px) {
+@media screen and (max-width: 760px) {
   body { font-size: 15px; }
   .shell { display: block; min-height: 100vh; padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
   .mtop { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -280,4 +280,18 @@ tr.row-warn td { background: #FFFBF4; }
   .m-foot .btn { flex: 1; min-height: 48px; font-size: 16px; }
   input, select, textarea { font-size: 16px !important; } /* กัน iPhone ซูมเข้าเวลาแตะช่องกรอก */
   #alertBar { position: sticky; top: 58px; z-index: 20; }
+}
+
+/* ===== พิมพ์ / PDF: ตารางแนวนอนอ่านง่ายสำหรับแพทย์ ===== */
+@media print {
+  .mtop, .mnav, .mscrim, #alertBar, #nextAppt, [data-sphoto] { display: none !important; }
+  .shell { display: block; padding: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  table thead { display: table-header-group; }
+  table tr { break-inside: avoid; }
+  table th, table td { padding: 5px 8px !important; border-bottom: 1px solid #ddd !important; text-align: left; vertical-align: top; white-space: normal; }
+  table th { background: #F2F5F8 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  td[data-label]::before { content: none !important; }
+  .panel-head { padding: 8px 12px; }
+  .tag { border: 1px solid currentColor; }
 }
