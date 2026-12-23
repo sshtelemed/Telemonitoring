@@ -6,15 +6,15 @@ import {
   initializeApp, getAuth, signInWithCustomToken,
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
-  getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth,
-} from './gas-firebase.js?v=20261222p';
+  getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth, cachedDocs, peekCached, editCached,
+} from './gas-firebase.js?v=20261223b';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261222p';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261223b';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222p';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261222p';
+} from './evaluate.js?v=20261223b';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261223b';
 initI18n();
 
 const APP_NAME = 'Telemonitoring';
@@ -118,6 +118,7 @@ function askDelete(id) {
     try {
       await callFn('deleteMyEntry', { col: it.col, id });
       DEL.delete(id); close(); toast('ลบเรียบร้อย');
+      dropCached(it.col === 'vitals' ? 'v90' : 'meals', id);
       if (it.col === 'vitals') {
         try { const ps = await getDoc(doc(db, 'patients', state.patientId)); if (ps.exists()) state.patient = { ...state.patient, ...ps.data() }; } catch { /* ใช้ค่าเดิม */ }
       }
@@ -132,7 +133,11 @@ document.addEventListener('click', (e) => {
   askDelete(b.dataset.del);
 }, true);
 
+// นับรอบการเปลี่ยนหน้า: ข้อมูลที่โหลดเสร็จช้าจะไม่วาดทับหน้าอื่น
+let SEQ = 0;
+const viewAlive = () => { const my = SEQ; return () => my === SEQ; };
 function render(html) {
+  SEQ++;
   $app.innerHTML = html;
   window.scrollTo(0, 0);
   hideSplash();
@@ -358,7 +363,7 @@ function go(view) {
   const views = {
     home: viewHome, bp: () => viewMeasure('bp'), weight: () => viewMeasure('weight'), temp: () => viewMeasure('temp'),
     spo2: () => viewMeasure('spo2'), glucose: viewGlucose, insulin: viewInsulin, food: viewFood, trend: viewTrend, export: viewExport,
-    appts: viewAppts, rash: () => viewSymptom('rash'), wound: () => viewSymptom('wound'), stool: () => viewSymptom('stool'),
+    appts: viewAppts, meals: viewMealHistory, rash: () => viewSymptom('rash'), wound: () => viewSymptom('wound'), stool: () => viewSymptom('stool'),
   };
   (views[view] || viewHome)();
 }
@@ -570,7 +575,7 @@ async function viewHome() {
       <div class="panel-title"><h2>ค่าล่าสุด</h2><a href="#" data-nav="trend">ดูแนวโน้ม</a></div><div class="tiles">${tiles.join('')}</div></section>` : ''}
     <section class="appt-card" id="apptCard" hidden></section>
     <section class="panel"><div class="panel-title"><h2>บันทึกวันนี้</h2></div><div class="list" id="today"><div class="empty">กำลังโหลด…</div></div></section>
-    ${hasProgram('food') ? '<section class="panel"><div class="panel-title"><h2>อาหารวันนี้</h2></div><div class="list" id="meals"><div class="empty">กำลังโหลด…</div></div></section>' : ''}
+    ${hasProgram('food') ? '<section class="panel"><div class="panel-title"><h2>อาหารวันนี้</h2><a href="#" data-go="meals">ดูย้อนหลัง</a></div><div class="list" id="meals"><div class="empty">กำลังโหลด…</div></div></section>' : ''}
   </main>
   ${navHtml('home')}`);
   bindNav();
@@ -579,19 +584,98 @@ async function viewHome() {
   $$('a[data-nav]').forEach((a) => a.addEventListener('click', (e) => e.preventDefault()));
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
 
-  // เริ่มโหลดทุกส่วนพร้อมกัน ระบบจะรวมเป็นการเรียกเซิร์ฟเวอร์ครั้งเดียว
-  if (hasProgram('food')) loadTodayMeals('#meals');
-  loadNextAppt();
-  try {
-    const q = query(collection(db, 'vitals'), where('patientId', '==', state.patientId),
-      where('takenAt', '>=', Timestamp.fromDate(startOfToday())), orderBy('takenAt', 'desc'), limit(30));
-    const snap = await getDocs(q);
-    const rows = snap.docs.map((d) => {
-      const v = d.data();
-      return `<div class="list-row"><span class="dot ${v.level || 'pending'}"></span><span class="grow">${vitalText(v)}${srcBadge(v)}</span><span class="time">${fmtTime(toDate(v.takenAt))}</span>${delBtn('vitals', d.id, v)}</div>`;
-    });
-    if ($('#today')) $('#today').innerHTML = rows.join('') || '<div class="empty">ยังไม่มีการบันทึกวันนี้</div>';
-  } catch (err) { console.error(err); }
+  $$('a[data-go]').forEach((a) => a.addEventListener('click', (e) => e.preventDefault()));
+
+  // ทุกส่วนเริ่มพร้อมกัน ระบบรวมเป็นการเรียกเซิร์ฟเวอร์ครั้งเดียว และแสดงจากแคชก่อนถ้ามี
+  useData('v90', drawToday, { onFail: failBox('#today') });
+  useData('appts', drawNextAppt);
+  if (hasProgram('food')) useData('meals', (list) => drawMealRows('#meals', list.filter(isToday('eatenAt')), 'ยังไม่ได้บันทึกอาหารวันนี้'), { onFail: failBox('#meals') });
+}
+
+const isToday = (f) => (x) => toDate(x[f]).getTime() >= startOfToday().getTime();
+function drawToday(list) {
+  const box = $('#today');
+  if (!box) return;
+  const today = list.filter(isToday('takenAt'));
+  const pend = PENDING.filter((x) => !today.some((v) => v.type === x.type && toDate(v.takenAt).getTime() === toDate(x.takenAt).getTime()));
+  const all = pend.map((v) => ({ ...v, _pending: true })).concat(today).sort((a, b) => toDate(b.takenAt) - toDate(a.takenAt));
+  box.innerHTML = all.map((v) => `<div class="list-row${v._pending ? ' is-pending' : ''}"><span class="dot ${v._pending ? 'pending' : (v.level || 'pending')}"></span><span class="grow">${vitalText(v)}${srcBadge(v)}${v._pending ? ' <span class="src-badge">กำลังส่ง…</span>' : ''}</span><span class="time">${fmtTime(toDate(v.takenAt))}</span>${v._pending ? '' : delBtn('vitals', v.id, v)}</div>`).join('')
+    || '<div class="empty">ยังไม่มีการบันทึกวันนี้</div>';
+}
+function drawNextAppt(all) {
+  const box = $('#apptCard');
+  if (!box) return;
+  const now = startOfToday().getTime();
+  const list = all.filter((a) => a.status === 'scheduled' && toDate(a.startAt).getTime() >= now).sort((a, b) => toDate(a.startAt) - toDate(b.startAt));
+  if (!list.length) { box.hidden = true; return; }
+  const a = list[0]; const d = toDate(a.startAt);
+  const daysLeft = Math.round((new Date(d).setHours(0, 0, 0, 0) - now) / 86400000);
+  const left = daysLeft === 0 ? 'วันนี้' : daysLeft === 1 ? 'พรุ่งนี้' : `อีก ${daysLeft} วัน`;
+  box.innerHTML = `<span class="date-block"><b>${d.getDate()}</b>${esc(fmtMon(d))}</span>
+    <div><span class="muted">นัดครั้งถัดไป · ${esc(fmtTime(d))} น.</span><b>${esc(APPT_TYPES[a.type] || 'นัดหมาย')}</b>
+    ${a.doctorName ? `<span class="muted">${esc(a.doctorName)}</span>` : ''}${a.note ? `<span class="muted">${esc(a.note)}</span>` : ''}</div>
+    <span class="pill">${left}</span>${reschedBtn(a, 0)}`;
+  box.hidden = false;
+  bindResched([a]);
+}
+function drawMealRows(sel, meals, emptyText) {
+  const box = $(sel);
+  if (!box) return;
+  const pend = PENDING_MEALS.filter((p) => toDate(p.eatenAt).getTime() >= startOfToday().getTime() && !meals.some((m) => m.id === p.id));
+  box.innerHTML = pend.map((m) => `<div class="list-row is-pending"><img class="meal-thumb" src="${esc(m.localUrl)}" alt="">
+      <span class="grow"><b>${esc(mealLabel(m.meal))}</b> <span class="src-badge">กำลังส่ง…</span><br><span class="muted" data-notr>${esc(m.caption || '')}</span></span>
+      <span class="time">${fmtTime(toDate(m.eatenAt))}</span></div>`).join('') + meals.map((m) => `<div class="list-row">${m.photoPath ? `<img class="meal-thumb" data-ph="${esc(m.photoPath)}" alt="รูปอาหารมื้อ${esc(mealLabel(m.meal))}">` : '<span class="meal-thumb"></span>'}
+      <span class="grow"><b>${esc(mealLabel(m.meal))}</b><br><span class="muted" data-notr>${esc(m.caption || '')}</span></span>
+      <span class="time">${fmtTime(toDate(m.eatenAt))}</span>${delBtn('meals', m.id, m)}</div>`).join('')
+    || `<div class="empty">${emptyText}</div>`;
+  loadPhotos(box);
+}
+
+// ============================================================
+// ชุดข้อมูลหลัก (โหลดครั้งเดียว ใช้ทุกหน้า) — แสดงจากแคชในเครื่องทันที แล้วอัปเดตเบื้องหลัง
+//   v90   ค่าที่บันทึก 90 วันล่าสุด (หน้าแรก, แนวโน้ม)
+//   meals อาหาร 60 วันล่าสุด (หน้าแรก, บันทึกอาหาร, อาหารย้อนหลัง)
+//   appts นัดหมายทั้งหมด (หน้าแรก, นัดหมาย)
+// ============================================================
+const DAY_MS = 86400000;
+const MEAL_DAYS = 60;
+const DATASETS = {
+  v90: () => query(collection(db, 'vitals'), where('patientId', '==', state.patientId),
+    where('takenAt', '>=', Timestamp.fromMillis(startOfToday().getTime() - 89 * DAY_MS)), orderBy('takenAt', 'desc'), limit(1500)),
+  meals: () => query(collection(db, 'meals'), where('patientId', '==', state.patientId),
+    where('eatenAt', '>=', Timestamp.fromMillis(startOfToday().getTime() - (MEAL_DAYS - 1) * DAY_MS)), orderBy('eatenAt', 'desc'), limit(500)),
+  appts: () => query(collection(db, 'appointments'), where('patientId', '==', state.patientId)),
+};
+const withIds = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+/** draw(list, fromCache) อาจถูกเรียก 2 ครั้ง (แคช แล้วข้อมูลใหม่) — วาดเฉพาะถ้ายังอยู่หน้าเดิม */
+function useData(name, draw, { maxAge = 30000, onFail } = {}) {
+  const alive = viewAlive();
+  return cachedDocs(`${state.patientId}:${name}`, DATASETS[name](), (snap, fromCache) => { if (alive()) draw(withIds(snap), fromCache); }, { maxAge })
+    .catch((err) => { console.error(err); if (alive()) onFail?.(err); });
+}
+const dropCached = (name, id) => editCached(`${state.patientId}:${name}`, (rows) => rows.filter((r) => r.id !== id));
+const addCached = (name, id, data, sortField) => editCached(`${state.patientId}:${name}`, (rows) => rows.filter((r) => r.id !== id).concat([{ id, data }]).sort((a, b) => toDate(b.data[sortField]) - toDate(a.data[sortField])));
+const cachedList = (name) => { const s = peekCached(`${state.patientId}:${name}`); return s ? withIds(s) : null; };
+/** โหลดข้อมูลหน้าอื่นไว้ล่วงหน้าตอนเครื่องว่าง กดเปลี่ยนหน้าจะขึ้นทันที */
+function prefetch(names) {
+  const run = () => names.forEach((n) => cachedDocs(`${state.patientId}:${n}`, DATASETS[n](), () => {}, { maxAge: 60000 }).catch(() => {}));
+  (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(run);
+}
+const failBox = (sel) => () => { const el = $(sel); if (el && /กำลังโหลด/.test(el.textContent)) el.innerHTML = '<div class="empty">โหลดไม่สำเร็จ ลองเปิดใหม่อีกครั้ง</div>'; };
+
+// ค่าที่เพิ่งกดบันทึกแต่ยังส่งไม่เสร็จ: แสดงในหน้าแรกทันที
+const PENDING = [];
+const PENDING_MEALS = [];
+
+// รูปภาพ: แสดงกรอบก่อน แล้วโหลดรูปตามมา (รูปที่เคยเปิดแล้วเก็บในเครื่อง)
+function loadPhotos(root = document) {
+  root.querySelectorAll('img[data-ph]:not([data-loaded])').forEach((img) => {
+    img.dataset.loaded = '1';
+    const full = img.dataset.ph;
+    getDownloadURL(sRef(storage, thumbPath(full)))
+      .catch(() => getDownloadURL(sRef(storage, full)))
+      .then((u) => { img.src = u; img.classList.add('ready'); }).catch(() => {});
+  });
 }
 
 // ปุ่มขอเลื่อนนัด: เปิดแชท OA พร้อมข้อความที่กรอกไว้ให้ คนไข้พิมพ์วันที่สะดวกต่อแล้วกดส่งเอง
@@ -613,40 +697,9 @@ function bindResched(list) {
 }
 
 const APPT_TYPES = { doctor: 'พบแพทย์ที่โรงพยาบาล', tele: 'พบแพทย์ออนไลน์', cgm: 'ติดตามผล CGM', lab: 'ตรวจแล็บ / เจาะเลือด', nurse: 'พยาบาลโทรติดตาม', other: 'นัดหมาย' };
-async function loadNextAppt() {
-  try {
-    const q = query(collection(db, 'appointments'), where('patientId', '==', state.patientId),
-      where('startAt', '>=', Timestamp.fromDate(startOfToday())), orderBy('startAt', 'asc'), limit(10));
-    const list = (await getDocs(q)).docs.map((d) => d.data()).filter((a) => a.status === 'scheduled');
-    const box = $('#apptCard');
-    if (!box || !list.length) return;
-    const a = list[0]; const d = toDate(a.startAt);
-    const daysLeft = Math.round((new Date(d).setHours(0, 0, 0, 0) - startOfToday().getTime()) / 86400000);
-    const left = daysLeft === 0 ? 'วันนี้' : daysLeft === 1 ? 'พรุ่งนี้' : `อีก ${daysLeft} วัน`;
-    box.innerHTML = `<span class="date-block"><b>${d.getDate()}</b>${esc(fmtMon(d))}</span>
-      <div><span class="muted">นัดครั้งถัดไป · ${esc(fmtTime(d))} น.</span><b>${esc(APPT_TYPES[a.type] || 'นัดหมาย')}</b>
-      ${a.doctorName ? `<span class="muted">${esc(a.doctorName)}</span>` : ''}${a.note ? `<span class="muted">${esc(a.note)}</span>` : ''}</div>
-      <span class="pill">${left}</span>${reschedBtn(a, 0)}`;
-    box.hidden = false;
-    bindResched([a]);
-  } catch (err) { console.error(err); }
-}
 
-async function loadTodayMeals(target) {
-  try {
-    const q = query(collection(db, 'meals'), where('patientId', '==', state.patientId),
-      where('eatenAt', '>=', Timestamp.fromDate(startOfToday())), orderBy('eatenAt', 'desc'), limit(10));
-    const snap = await getDocs(q);
-    const rows = await Promise.all(snap.docs.map(async (d) => {
-      const m = d.data();
-      let url = '';
-      try { url = await getDownloadURL(sRef(storage, m.photoPath)); } catch { /* ignore */ }
-      return `<div class="list-row">${url ? `<img class="meal-thumb" src="${esc(url)}" alt="รูปอาหารมื้อ${esc(mealLabel(m.meal))}">` : '<span class="meal-thumb"></span>'}
-        <span class="grow"><b>${esc(mealLabel(m.meal))}</b><br><span class="muted">${esc(m.caption || '')}</span></span>
-        <span class="time">${fmtTime(toDate(m.eatenAt))}</span>${delBtn('meals', d.id, m)}</div>`;
-    }));
-    if ($(target)) $(target).innerHTML = rows.join('') || '<div class="empty">ยังไม่ได้บันทึกอาหารวันนี้</div>';
-  } catch (err) { console.error(err); }
+function loadTodayMeals(target) {
+  useData('meals', (list) => drawMealRows(target, list.filter(isToday('eatenAt')), 'ยังไม่ได้บันทึกอาหารวันนี้'), { onFail: failBox(target) });
 }
 
 // ============================================================
@@ -687,9 +740,20 @@ async function saveVitals(entries, btn, source = 'manual', extra = {}) {
     ...(extra.photoPath ? { photoPath: extra.photoPath } : {}),
     takenAt: Timestamp.fromDate(takenAt), source, createdAt: serverTimestamp(), enteredBy: state.uid,
   }));
-  const send = () => (extra.before ? extra.before() : Promise.resolve())
-    .then(() => Promise.all(docs.map((d) => addDoc(collection(db, 'vitals'), d))))
-    .then((r) => { loadPatient().catch(() => {}); return r; });
+  const pend = docs.map((d) => ({ ...d, level: null }));
+  const send = () => {
+    PENDING.push(...pend);
+    const done = () => { pend.forEach((x) => { const i = PENDING.indexOf(x); if (i >= 0) PENDING.splice(i, 1); }); };
+    return (extra.before ? extra.before() : Promise.resolve())
+      .then(() => Promise.all(docs.map((d) => addDoc(collection(db, 'vitals'), d))))
+      .then((r) => {
+        done();
+        loadPatient().catch(() => {});
+        if (state.view === 'home') useData('v90', drawToday, { maxAge: 0 });
+        else prefetch(['v90']);
+        return r;
+      }, (e) => { done(); throw e; });
+  };
   showResult(entries.map((e) => ({ ...e, takenAt, note })), source, send);
 }
 
@@ -1047,6 +1111,18 @@ async function compressImage(file, max = 1280, qualities = [0.72, 0.6, 0.45], ma
   throw new Error('รูปใหญ่เกินไป กรุณาถ่ายใหม่');
 }
 
+// รูปย่อ (กว้างไม่เกิน 480px ~30KB) ใช้แสดงในรายการ รูปเต็มใช้เฉพาะตอนกดดูรูปใหญ่
+const thumbPath = (p) => String(p).replace(/\.jpg$/, '_t.jpg');
+const makeThumb = (blob) => compressImage(blob, 480, [0.7, 0.55, 0.4], 90 * 1024).catch(() => null);
+/** ส่งรูปเต็ม + รูปย่อพร้อมกัน (รูปย่อส่งไม่สำเร็จไม่เป็นไร ระบบใช้รูปเต็มแทน) */
+async function uploadPhoto(path, blob) {
+  const th = await makeThumb(blob);
+  await Promise.all([
+    uploadBytes(sRef(storage, path), blob, { contentType: 'image/jpeg' }),
+    th ? uploadBytes(sRef(storage, thumbPath(path)), th, { contentType: 'image/jpeg' }).catch(() => {}) : null,
+  ]);
+}
+
 function viewFood() {
   if (!hasProgram('food')) return go('home');
   let meal = defaultMeal();
@@ -1065,11 +1141,12 @@ function viewFood() {
       <label class="field">คำบรรยาย (ไม่บังคับ)<textarea id="caption" maxlength="500" placeholder="เช่น ข้าวต้มปลา ไข่ต้ม 1 ฟอง กาแฟไม่ใส่น้ำตาล"></textarea></label>
       <label class="field">เวลาที่ทาน<input id="eatenAt" type="datetime-local" value="${localInputValue()}" max="${localInputValue()}"></label>
     </section>
-    <section class="panel"><div class="panel-title"><h2>วันนี้</h2></div><div class="list" id="meals"><div class="empty">กำลังโหลด…</div></div></section>
+    <section class="panel"><div class="panel-title"><h2>วันนี้</h2><a href="#" id="toHistory">ดูย้อนหลัง</a></div><div class="list" id="meals"><div class="empty">กำลังโหลด…</div></div></section>
   </main>
   <div class="footer-bar"><button class="btn btn-primary btn-block" id="save">บันทึกมื้อ${esc(mealLabel(meal))}</button></div>`);
   bindNav();
   loadTodayMeals('#meals');
+  $('#toHistory').addEventListener('click', (e) => { e.preventDefault(); go('meals'); });
 
   $$('[data-meal]').forEach((b) => b.addEventListener('click', () => {
     meal = b.dataset.meal;
@@ -1098,13 +1175,24 @@ function viewFood() {
     try {
       const mealRef = doc(collection(db, 'meals'));
       const photoPath = `meals/${state.patientId}/${mealRef.id}.jpg`;
-      await uploadBytes(sRef(storage, photoPath), photo, { contentType: 'image/jpeg' });
       const caption = $('#caption').value.trim();
-      await setDoc(mealRef, {
+      const data = {
         patientId: state.patientId, meal, eatenAt: Timestamp.fromDate(eatenAt), photoPath,
         ...(caption ? { caption } : {}), createdAt: serverTimestamp(), enteredBy: state.uid,
-      });
-      toast(`บันทึกมื้อ${mealLabel(meal)}แล้ว`);
+      };
+      // แสดงในรายการทันที แล้วส่งรูปกับข้อมูลพร้อมกันเบื้องหลัง
+      const pend = { id: mealRef.id, meal, eatenAt: data.eatenAt, caption, localUrl: URL.createObjectURL(photo) };
+      PENDING_MEALS.push(pend);
+      const label = mealLabel(meal);
+      uploadPhoto(photoPath, photo).then(() => setDoc(mealRef, data))
+        .then(() => {
+          addCached('meals', mealRef.id, { ...data, createdAt: Timestamp.fromDate(new Date()) }, 'eatenAt');
+          toast(`ส่งรูปมื้อ${label}เรียบร้อย`);
+        }, (err) => { console.error(err); toast(`ส่งรูปมื้อ${label}ไม่สำเร็จ กรุณาบันทึกใหม่`); })
+        .finally(() => {
+          PENDING_MEALS.splice(PENDING_MEALS.indexOf(pend), 1);
+          if ($('#meals')) loadTodayMeals('#meals');
+        });
       viewFood();
     } catch (err) {
       console.error(err);
@@ -1113,6 +1201,79 @@ function viewFood() {
       btn.textContent = `บันทึกมื้อ${mealLabel(meal)}`;
     }
   });
+}
+
+// ============================================================
+// อาหารย้อนหลัง: เลือกวันจากแถบวันที่ เห็นรูปทุกมื้อพร้อมค่าน้ำตาลของมื้อนั้น
+// ============================================================
+function viewMealHistory() {
+  const today = startOfToday().getTime();
+  if (!state.mealDay || state.mealDay > today || state.mealDay < today - (MEAL_DAYS - 1) * DAY_MS) state.mealDay = today;
+  render(`
+  ${topbar('อาหารย้อนหลัง', `${MEAL_DAYS} วันล่าสุด`)}
+  <main class="content no-nav">
+    <div class="day-strip" id="dStrip" role="tablist" aria-label="เลือกวัน"></div>
+    <div class="day-nav"><button class="icon-btn" id="dPrev" aria-label="วันก่อนหน้า">${ICON.back()}</button>
+      <div class="day-nav-mid"><b id="dLabel"></b><span class="muted" id="dCount"></span></div>
+      <button class="icon-btn flip" id="dNext" aria-label="วันถัดไป">${ICON.back()}</button></div>
+    <div id="dBody" class="stack"><div class="panel"><div class="empty">กำลังโหลด…</div></div></div>
+  </main>
+  <div class="footer-bar"><button class="btn btn-primary btn-block" id="addMeal">บันทึกอาหาร</button></div>`);
+  bindNav();
+  $('#addMeal').addEventListener('click', () => go('food'));
+  let meals = cachedList('meals') || [];
+  let glu = (cachedList('v90') || []).filter((v) => v.type === 'glucose');
+  const dayOf = (t) => { const d = toDate(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const setDay = (t) => { state.mealDay = Math.min(today, Math.max(today - (MEAL_DAYS - 1) * DAY_MS, t)); draw(true); };
+
+  function draw(scroll) {
+    const counts = new Map();
+    meals.forEach((m) => { const k = dayOf(m.eatenAt); counts.set(k, (counts.get(k) || 0) + 1); });
+    const sel = state.mealDay;
+    let strip = '';
+    for (let i = MEAL_DAYS - 1; i >= 0; i--) {
+      const t = new Date(today); t.setDate(t.getDate() - i); const k = t.getTime(); const n = counts.get(k) || 0;
+      strip += `<button class="day-chip${k === sel ? ' on' : ''}${n ? '' : ' none'}" data-day="${k}" role="tab" aria-selected="${k === sel}">
+        <span class="wd">${esc(t.toLocaleDateString(LOCALE(), { weekday: 'short' }))}</span><b>${t.getDate()}</b>
+        <span class="dots">${'<i></i>'.repeat(Math.min(n, 4))}</span></button>`;
+    }
+    $('#dStrip').innerHTML = strip;
+    $$('#dStrip [data-day]').forEach((b) => b.addEventListener('click', () => setDay(Number(b.dataset.day))));
+    if (scroll !== false) $('#dStrip .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+    const d = new Date(sel);
+    $('#dLabel').textContent = sel === today ? `วันนี้ · ${fmtShort(d)}` : fmtDay(d);
+    $('#dPrev').disabled = sel <= today - (MEAL_DAYS - 1) * DAY_MS;
+    $('#dNext').disabled = sel >= today;
+    const list = meals.filter((m) => dayOf(m.eatenAt) === sel).sort((a, b) => toDate(a.eatenAt) - toDate(b.eatenAt));
+    $('#dCount').textContent = list.length ? `${list.length} มื้อ` : '';
+    const gluFor = (m) => glu.filter((v) => dayOf(v.takenAt) === sel && GLUCOSE_SLOTS.find((x) => x.id === v.context)?.meal === m.meal)
+      .sort((a, b) => toDate(a.takenAt) - toDate(b.takenAt));
+    $('#dBody').innerHTML = list.map((m) => {
+      const g = gluFor(m);
+      return `<section class="meal-card">
+        ${m.photoPath ? `<button class="meal-photo-btn" data-full="${esc(m.photoPath)}" aria-label="ดูรูปใหญ่"><img class="meal-photo" data-ph="${esc(m.photoPath)}" alt="รูปอาหารมื้อ${esc(mealLabel(m.meal))}"></button>` : ''}
+        <div class="meal-info"><div class="meal-head"><b>มื้อ${esc(mealLabel(m.meal))}</b><span class="time">${esc(fmtTime(toDate(m.eatenAt)))} น.</span>${delBtn('meals', m.id, m)}</div>
+          ${m.caption ? `<p class="meal-cap" data-notr>${esc(m.caption)}</p>` : ''}
+          ${g.length ? `<div class="glu-row">${g.map((v) => `<span class="glu-chip ${v.level || ''}">${esc(slotLabel(v.context))} <b>${v.values.mgdl}</b></span>`).join('')}</div>` : ''}
+        </div></section>`;
+    }).join('') || `<div class="panel"><div class="empty">${sel === today ? 'ยังไม่ได้บันทึกอาหารวันนี้' : 'ไม่มีบันทึกอาหารวันนี้'}</div></div>`;
+    loadPhotos($('#dBody'));
+    $$('#dBody [data-full]').forEach((b) => b.addEventListener('click', () => showPhoto(b.dataset.full)));
+  }
+  $('#dPrev').addEventListener('click', () => setDay(state.mealDay - DAY_MS));
+  $('#dNext').addEventListener('click', () => setDay(state.mealDay + DAY_MS));
+  draw();
+  useData('meals', (list) => { meals = list; draw(false); }, { onFail: failBox('#dBody') });
+  useData('v90', (list) => { glu = list.filter((v) => v.type === 'glucose'); draw(false); });
+}
+
+function showPhoto(path) {
+  const ov = document.createElement('div');
+  ov.className = 'photo-full';
+  ov.innerHTML = '<img alt=""><button class="icon-btn" aria-label="ปิด">✕</button>';
+  document.body.appendChild(ov);
+  getDownloadURL(sRef(storage, path)).then((u) => { ov.querySelector('img').src = u; }).catch(() => {});
+  ov.addEventListener('click', () => ov.remove());
 }
 
 // ============================================================
@@ -1271,7 +1432,7 @@ function statsFor(type, docs) {
   }
 }
 
-async function loadRange(types, start) {
+async function loadRange(types, start, fresh = true) {
   const q = query(collection(db, 'vitals'), where('patientId', '==', state.patientId),
     where('takenAt', '>=', Timestamp.fromMillis(start)), orderBy('takenAt', 'desc'), limit(1500));
   const docs = (await getDocs(q)).docs.map((d) => ({ id: d.id, ...d.data() })).reverse();
@@ -1300,7 +1461,7 @@ async function viewTrend() {
   <nav class="tabs" aria-label="ประเภทค่า">${metrics.map((id) => `<button data-tab="${id}" aria-pressed="${state.tab === id}">${esc(id === 'bp' ? 'ความดัน/ชีพจร' : VITAL_TYPES[id].label)}</button>`).join('')}</nav>
   <main class="content">
     <div class="seg" role="group" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<button data-range="${d}" aria-pressed="${state.range === d}">${d} วัน</button>`).join('')}</div>
-    <div id="trendBody"><div class="empty">กำลังโหลด…</div></div>
+    <div id="trendBody" class="stack"><div class="empty">กำลังโหลด…</div></div>
   </main>
   ${navHtml('trend')}`);
   bindNav();
@@ -1311,23 +1472,34 @@ async function viewTrend() {
   const start = end - state.range * 24 * 3600 * 1000;
   let docs = [];
   try {
-    docs = await loadRange([state.tab], start);
+    // ช่วงไม่เกิน 90 วัน ใช้ชุดข้อมูล v90 ที่โหลดไว้แล้ว: เปลี่ยนแท็บ/ช่วงเวลาได้ทันที
+    const tab = state.tab, range = state.range;
+    await useData('v90', (list) => {
+      if (state.tab !== tab || state.range !== range || !$('#trendBody')) return;
+      const all = list.filter((v) => toDate(v.takenAt).getTime() >= start).reverse();
+      all.forEach((v, i) => { v._i = i; });
+      drawTrend(all.filter((v) => v.type === tab), start, end);
+    }, { onFail: () => { $('#trendBody').innerHTML = '<div class="empty">โหลดข้อมูลไม่สำเร็จ</div>'; } });
+    return;
   } catch (err) {
     console.error(err);
     $('#trendBody').innerHTML = '<div class="empty">โหลดข้อมูลไม่สำเร็จ</div>';
     return;
   }
+}
+
+function drawTrend(docs, start, end) {
   if (!docs.length) {
     $('#trendBody').innerHTML = '<div class="panel"><div class="empty">ยังไม่มีข้อมูลในช่วงนี้</div></div>';
     return;
   }
-  if (SYMPTOM_TYPES.includes(state.tab)) { $('#trendBody').outerHTML = symptomTimeline(docs); loadSymptomPhotos(); return; }
+  if (SYMPTOM_TYPES.includes(state.tab)) { $('#trendBody').innerHTML = symptomTimeline(docs); loadSymptomPhotos(); return; }
   const byI = new Map(docs.map((v) => [String(v._i), v]));
   const abn = docs.filter((v) => v.level === 'warning' || v.level === 'critical').reverse();
   const stats = statsFor(state.tab, docs);
   const lastAbn = abn[0];
 
-  $('#trendBody').outerHTML = `
+  $('#trendBody').innerHTML = `
     ${chartsFor(state.tab, docs, start, end)}
     <section id="detail" aria-live="polite">${detailHtml(lastAbn || docs[docs.length - 1])}</section>
     ${abn.length ? `<section class="panel"><div class="panel-title"><h2>ค่าผิดปกติ ${abn.length} ครั้ง</h2><span>กดเพื่อดู</span></div>
@@ -1355,9 +1527,11 @@ async function viewAppts() {
   <main class="content"><div id="apList"><div class="empty">กำลังโหลด…</div></div></main>
   ${navHtml('appts')}`);
   bindNav();
+  useData('appts', (list) => drawAppts(list), { onFail: failBox('#apList') });
+}
+function drawAppts(list) {
   try {
-    const snap = await getDocs(query(collection(db, 'appointments'), where('patientId', '==', state.patientId)));
-    const all = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => a.status !== 'rescheduled');
+    const all = list.filter((a) => a.status !== 'rescheduled');
     const now = startOfToday().getTime();
     const up = all.filter((a) => a.status === 'scheduled' && toDate(a.startAt).getTime() >= now).sort((a, b) => toDate(a.startAt) - toDate(b.startAt));
     const past = all.filter((a) => !up.includes(a)).sort((a, b) => toDate(b.startAt) - toDate(a.startAt)).slice(0, 20);
@@ -1446,7 +1620,7 @@ function viewSymptom(kind) {
         const id = doc(collection(db, 'vitals')).id;
         extra.photoPath = `symptoms/${state.patientId}/${id}.jpg`;
         const blob = photo;
-        extra.before = () => uploadBytes(sRef(storage, extra.photoPath), blob, { contentType: 'image/jpeg' });
+        extra.before = () => uploadPhoto(extra.photoPath, blob);
       }
       saveVitals([{ type: kind, values }], e.currentTarget, 'manual', extra);
     } catch (err) { toast(err.message); }
@@ -1461,11 +1635,7 @@ function symptomTimeline(docs) {
       ${(v.reasons || []).length ? `<span class="tag ${v.level}">${esc(v.reasons.join(' · '))}</span>` : ''}
       ${v.note ? `<div class="muted" data-notr>${esc(v.note)}</div>` : ''}</div>${delBtn('vitals', v.id, v)}</div>`).join('')}</div></section>`;
 }
-async function loadSymptomPhotos() {
-  for (const img of $$('img[data-ph]')) {
-    getDownloadURL(sRef(storage, img.dataset.ph)).then((u) => { img.src = u; }).catch(() => {});
-  }
-}
+function loadSymptomPhotos() { loadPhotos(); }
 
 // ============================================================
 // ส่งออกรายงาน (คนไข้ดู/บันทึกเองได้)

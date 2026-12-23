@@ -430,3 +430,46 @@ html[lang="ja"] body { font-family: 'Kanit', 'Hiragino Sans', 'Noto Sans JP', 'Y
 .del-what { display: flex; flex-direction: column; gap: 2px; background: #F6F8FA; border-radius: 12px; padding: 10px 12px; width: 100%; font-size: 15px; }
 .del-what .muted { font-size: 13px; }
 .overlay-card .actions.row2 { grid-template-columns: 1fr 1fr; }
+
+/* ---------- โหลดเร็ว: กล่องที่ยังรอข้อมูล / รูปค่อย ๆ ปรากฏ ---------- */
+.stack { display: contents; }
+.list-row.is-pending { opacity: .7; }
+img[data-ph] { background: var(--tint-2); }
+img[data-ph]:not(.ready) { color: transparent; }
+img[data-ph].ready { animation: phIn .25s ease; }
+@keyframes phIn { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---------- อาหารย้อนหลัง ---------- */
+.day-strip { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 6px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.day-strip::-webkit-scrollbar { display: none; }
+.day-chip { flex: none; width: 52px; padding: 7px 0 6px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); font: inherit; color: var(--text); display: flex; flex-direction: column; align-items: center; gap: 1px; cursor: pointer; }
+.day-chip .wd { font-size: 12px; color: var(--muted); }
+.day-chip b { font-size: 18px; font-weight: 500; line-height: 1.2; }
+.day-chip .dots { display: flex; gap: 3px; height: 6px; }
+.day-chip .dots i { width: 5px; height: 5px; border-radius: 3px; background: var(--orange-num); }
+.day-chip.none b { color: var(--muted); font-weight: 400; }
+.day-chip.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.day-chip.on .wd, .day-chip.on b { color: #fff; }
+.day-chip.on .dots i { background: #fff; }
+.day-nav { display: flex; align-items: center; justify-content: space-between; background: var(--panel); border-radius: var(--radius-sm); padding: 2px 4px; }
+.day-nav-mid { display: flex; flex-direction: column; align-items: center; }
+.day-nav-mid b { font-weight: 500; }
+.day-nav-mid .muted { font-size: 13px; }
+.day-nav .icon-btn:disabled { opacity: .25; }
+.icon-btn.flip svg { transform: scaleX(-1); }
+.meal-card { background: var(--panel); border-radius: var(--radius); overflow: hidden; box-shadow: 0 1px 2px rgba(0,96,154,.04); }
+.meal-photo-btn { display: block; width: 100%; padding: 0; border: none; background: none; cursor: zoom-in; }
+.meal-photo { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.meal-info { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 6px; }
+.meal-head { display: flex; align-items: center; gap: 8px; }
+.meal-head b { font-weight: 500; font-size: 16px; }
+.meal-head .time { margin-left: auto; color: var(--muted); font-size: 14px; }
+.meal-cap { margin: 0; color: var(--text-2); font-size: 15px; }
+.glu-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.glu-chip { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: var(--tint); color: var(--deep); }
+.glu-chip b { font-weight: 600; margin-left: 2px; }
+.glu-chip.warning { background: var(--orange-bg); color: var(--orange); }
+.glu-chip.critical { background: var(--red-bg); color: var(--red); }
+.photo-full { position: fixed; inset: 0; z-index: 60; background: rgba(8,20,32,.92); display: flex; align-items: center; justify-content: center; }
+.photo-full img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.photo-full .icon-btn { position: absolute; top: 10px; right: 10px; color: #fff; font-size: 22px; }

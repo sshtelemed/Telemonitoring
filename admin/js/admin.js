@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261222p';
+} from './gas-firebase.js?v=20261223b';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261222p';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223b';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261222p';
+} from './evaluate.js?v=20261223b';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -38,6 +38,46 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const toDate = (ts) => (ts?.toDate ? ts.toDate() : ts instanceof Date ? ts : null);
 const fmtTime = (d) => (d ? d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '–');
 const fmtDate = (d) => (d ? d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }) : '–');
+// ---------- วันเกิดแบบไทย: วัน / เดือน / ปี พ.ศ. (เก็บในระบบเป็น ค.ศ. YYYY-MM-DD เหมือนเดิม) ----------
+const TH_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+const TH_MON_S = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+function thaiDateHtml(name, iso = '') {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  const [y, mo, d] = m ? [Number(m[1]) + 543, Number(m[2]), Number(m[3])] : ['', 0, 0];
+  return `<span class="thdate"><input type="hidden" name="${name}" value="${m ? esc(iso) : ''}">
+    <select data-p="d" aria-label="วัน"><option value="">วัน</option>${Array.from({ length: 31 }, (_, i) => `<option ${d === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
+    <select data-p="m" aria-label="เดือน"><option value="">เดือน</option>${TH_MON_S.map((t, i) => `<option value="${i + 1}" ${mo === i + 1 ? 'selected' : ''}>${t}</option>`).join('')}</select>
+    <input data-p="y" inputmode="numeric" maxlength="4" placeholder="ปี พ.ศ." aria-label="ปี พ.ศ." value="${y}"></span><span class="thdate-msg small"></span>`;
+}
+document.addEventListener('input', (e) => syncThaiDate(e.target), true);
+document.addEventListener('change', (e) => syncThaiDate(e.target), true);
+function syncThaiDate(el) {
+  const box = el.closest?.('.thdate');
+  if (!box) return;
+  const out = box.querySelector('input[type=hidden]'); const msg = box.nextElementSibling;
+  const d = Number(box.querySelector('[data-p=d]').value); const mo = Number(box.querySelector('[data-p=m]').value);
+  let y = Number(String(box.querySelector('[data-p=y]').value).replace(/\D/g, ''));
+  let err = '';
+  if (y >= 2400) y -= 543; // พ.ศ. → ค.ศ. (ถ้าพิมพ์เป็น ค.ศ. มาก็ใช้ได้)
+  if (!d && !mo && !y) out.value = '';
+  else if (!d || !mo || String(box.querySelector('[data-p=y]').value).length < 4) { out.value = ''; err = 'กรอกให้ครบ วัน เดือน ปี'; } else {
+    const dt = new Date(y, mo - 1, d);
+    if (dt.getMonth() !== mo - 1) { out.value = ''; err = `เดือน${TH_MONTHS[mo - 1]}ไม่มีวันที่ ${d}`; } else if (dt > new Date() || y < 1900) { out.value = ''; err = 'ปีไม่ถูกต้อง'; } else {
+      out.value = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const now = new Date(); let age = now.getFullYear() - y; if (now < new Date(now.getFullYear(), mo - 1, d)) age--;
+      err = `อายุ ${age} ปี`;
+    }
+  }
+  if (msg) { msg.textContent = err; msg.classList.toggle('bad', !out.value && !!err); }
+}
+/** แสดงวันเกิดจาก YYYY-MM-DD เป็น "12 มี.ค. 2510 (59 ปี)" */
+function fmtBirth(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  if (!m) return iso || '';
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const now = new Date(); let age = now.getFullYear() - y; if (now < new Date(now.getFullYear(), mo - 1, d)) age--;
+  return `${d} ${TH_MON_S[mo - 1]} ${y + 543} (${age} ปี)`;
+}
 const fmtDT = (d) => (d ? `${fmtDate(d)} ${fmtTime(d)}` : '–');
 const startOfDay = (d = new Date()) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const dayKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
@@ -183,7 +223,7 @@ function modal(title, body, buttons = [['ปิด', 'cancel']]) {
   const dlg = $('#modal');
   const form = $('#modalForm');
   form.innerHTML = `<div class="m-head">${esc(title)}</div><div class="m-body">${body}</div>
-    <div class="m-foot">${buttons.map(([label, value, cls = '']) => `<button class="btn ${cls}" value="${value}">${esc(label)}</button>`).join('')}</div>`;
+    <div class="m-foot">${buttons.map(([label, value, cls = '']) => `<button class="btn ${cls}" value="${value}"${value === 'cancel' ? ' formnovalidate' : ''}>${esc(label)}</button>`).join('')}</div>`;
   dlg.showModal();
   return new Promise((resolve) => {
     dlg.addEventListener('close', () => resolve({ action: dlg.returnValue, form }), { once: true });
@@ -671,7 +711,7 @@ async function viewRegistrations() {
     .sort((a, b) => (toDate(a.createdAt)?.getTime() || 0) - (toDate(b.createdAt)?.getTime() || 0));
   $('#regBody').innerHTML = regs.map((r) => `<tr>
     <td class="muted">${fmtDT(toDate(r.createdAt))}</td><td style="font-weight:600">${esc(r.firstName)} ${esc(r.lastName)}</td>
-    <td>${r.hn ? esc(r.hn) : '<span class="muted">ใส่ตอนอนุมัติ</span>'}</td><td>${esc(r.birthDate)}</td><td>${esc(GENDER_TEXT[r.gender] || '–')}${langTag(r.lang)}</td><td>${r.heightCm ? esc(r.heightCm) : '–'}</td><td>${esc(r.phone)}</td><td class="muted">${esc(r.displayName)}</td>
+    <td>${r.hn ? esc(r.hn) : '<span class="muted">ใส่ตอนอนุมัติ</span>'}</td><td>${esc(fmtBirth(r.birthDate))}</td><td>${esc(GENDER_TEXT[r.gender] || '–')}${langTag(r.lang)}</td><td>${r.heightCm ? esc(r.heightCm) : '–'}</td><td>${esc(r.phone)}</td><td class="muted">${esc(r.displayName)}</td>
     <td style="text-align:right;white-space:nowrap"><button class="btn btn-sm btn-danger" data-reject="${esc(r.id)}">ปฏิเสธ</button>
       <button class="btn btn-sm btn-primary" data-approve="${esc(r.id)}">อนุมัติ</button></td></tr>`).join('')
     || '<tr><td colspan="9" class="empty">ไม่มีคำขอรออนุมัติ</td></tr>';
@@ -686,10 +726,10 @@ async function approveDialog(r) {
   try { const a = await getDoc(doc(db, 'avatars', r.id)); av = a.exists() ? a.data().avatar || '' : ''; } catch { /* ไม่มีรูป */ }
   const dlg = modal(`อนุมัติ ${r.firstName} ${r.lastName}`, `
     <div style="display:flex;gap:12px;align-items:center">${av ? `<img src="${esc(av)}" alt="รูปโปรไฟล์ที่คนไข้ส่งมา" style="width:64px;height:64px;border-radius:50%;object-fit:cover">` : ''}
-      <span class="small">${esc(r.birthDate)} · ${esc(GENDER_TEXT[r.gender] || 'ไม่ระบุเพศ')} · โทร ${esc(r.phone)}${r.lang && r.lang !== 'th' ? ` · ใช้แอปภาษา${esc(LANG_TEXT[r.lang] || r.lang)}` : ''}</span></div>
+      <span class="small">${esc(fmtBirth(r.birthDate))} · ${esc(GENDER_TEXT[r.gender] || 'ไม่ระบุเพศ')} · โทร ${esc(r.phone)}${r.lang && r.lang !== 'th' ? ` · ใช้แอปภาษา${esc(LANG_TEXT[r.lang] || r.lang)}` : ''}</span></div>
     <div class="grid2"><label class="field">ชื่อ<input name="firstName" maxlength="80" required value="${esc(r.firstName || '')}"></label>
       <label class="field">นามสกุล<input name="lastName" maxlength="80" required value="${esc(r.lastName || '')}"></label></div>
-    <div class="grid2"><label class="field">วันเกิด<input name="birthDate" type="date" value="${esc(r.birthDate || '')}"></label>
+    <div class="grid2"><label class="field">วันเกิด${thaiDateHtml('birthDate', r.birthDate)}</label>
       <label class="field">เบอร์โทร<input name="phone" maxlength="20" value="${esc(r.phone || '')}"></label></div>
     <p class="muted small">ตรวจชื่อ-สกุล วันเกิด กับระบบโรงพยาบาล ถ้าคนไข้พิมพ์ผิดแก้ได้ที่นี่ก่อนอนุมัติ</p>
     <label class="field">HN (เจ้าหน้าที่ใส่ ตรวจกับระบบโรงพยาบาล)<input name="hn" inputmode="numeric" maxlength="20" required value="${esc(r.hn || '')}"></label>
@@ -1097,7 +1137,7 @@ async function createPatientDialog() {
       <label class="field">เบอร์โทร<input name="phone" type="tel" maxlength="20"></label></div>
     <div class="grid2"><label class="field">ชื่อ<input name="firstName" maxlength="80" required></label>
       <label class="field">นามสกุล<input name="lastName" maxlength="80" required></label></div>
-    <div class="grid2"><label class="field">วันเกิด<input name="birthDate" type="date"></label>
+    <div class="grid2"><label class="field">วันเกิด${thaiDateHtml('birthDate')}</label>
       <label class="field">เพศ<select name="gender"><option value="">ไม่ระบุ</option><option value="male">ชาย</option><option value="female">หญิง</option></select></label></div>
     <div class="field">โปรแกรม${programChecksHtml(['cgm'])}</div>
     <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url"></label>
@@ -1230,7 +1270,7 @@ async function viewPatient(pid) {
   $('#main').innerHTML = `
     <div class="page-head">
       <div style="display:flex;gap:14px;align-items:flex-start"><img id="pAvatar" alt="" hidden style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none"><div><h1>${esc(fullName(p))}</h1>
-        <span class="sub">${p.lang && p.lang !== 'th' ? `<b>ใช้แอปภาษา${esc(LANG_TEXT[p.lang] || p.lang)}</b> · ` : ''}HN ${esc(p.hn)} · ${esc(p.birthDate || '')}${p.gender ? ` · ${esc(GENDER_TEXT[p.gender] || '')}` : ''} · โทร ${esc(p.phone || '–')} ${p.heightCm ? `· สูง ${p.heightCm} cm` : ''}</span>
+        <span class="sub">${p.lang && p.lang !== 'th' ? `<b>ใช้แอปภาษา${esc(LANG_TEXT[p.lang] || p.lang)}</b> · ` : ''}HN ${esc(p.hn)} · ${esc(fmtBirth(p.birthDate))}${p.gender ? ` · ${esc(GENDER_TEXT[p.gender] || '')}` : ''} · โทร ${esc(p.phone || '–')} ${p.heightCm ? `· สูง ${p.heightCm} cm` : ''}</span>
         <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${p.source === 'staff' && p.status !== 'active' ? '' : metrics.map((x) => `<span class="tag blue">${esc(METRIC_TEXT[x])}</span>`).join('')}
           ${(p.programs || []).filter((x) => x === 'food' || x === 'cgm').map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x])}</span>`).join('')}
           ${p.status === 'active' ? '<span class="tag normal">ผูก LINE แล้ว</span>' : p.source === 'staff' ? '<span class="tag blue">ติดตามทางหลังบ้าน (ไม่ใช้แอป)</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</div>
@@ -1658,22 +1698,29 @@ async function loadMeals(p, day, glu) {
     const sameDay = glu.filter((v) => dayKey(toDate(v.takenAt)) === dayKey(from));
     const meals = snap.docs.map((d) => d.data()).reverse();
     const t = mergeThresholds(p.thresholds);
-    const cards = await Promise.all(meals.map(async (m) => {
-      let url = '';
-      try { url = await getDownloadURL(sRef(storage, m.photoPath)); } catch { /* ignore */ }
+    const cards = meals.map((m) => {
       const pre = sameDay.find((v) => v.context === `pre_${m.meal}`);
       const post = sameDay.find((v) => v.context === `post_${m.meal}`);
       const diff = pre && post ? post.values.mgdl - pre.values.mgdl : null;
       const hi = post && post.values.mgdl > t.glucose.postHigh;
-      return `<article class="meal ${hi ? 'hi' : ''}">${url ? `<img src="${esc(url)}" alt="รูปอาหารมื้อ${esc(mealLabel(m.meal))}" data-full="${esc(mealLabel(m.meal))} · ${esc(fmtTime(toDate(m.eatenAt)))}" title="คลิกเพื่อดูรูปเต็ม">` : '<div class="ph"></div>'}
+      return `<article class="meal ${hi ? 'hi' : ''}">${m.photoPath ? `<img data-ph="${esc(m.photoPath)}" alt="รูปอาหารมื้อ${esc(mealLabel(m.meal))}" data-full="${esc(mealLabel(m.meal))} · ${esc(fmtTime(toDate(m.eatenAt)))}" title="คลิกเพื่อดูรูปเต็ม">` : '<div class="ph"></div>'}
         <div class="body"><div style="display:flex;justify-content:space-between"><b>${esc(mealLabel(m.meal))}</b><span class="muted">${fmtTime(toDate(m.eatenAt))}</span></div>
         <p class="muted">${esc(m.caption || '')}</p>
         ${m.meal !== 'snack' ? `<div class="pair"><span class="p">ก่อน ${pre ? pre.values.mgdl : '–'}</span><span class="muted">→</span><span class="p ${hi ? 'hi' : ''}">หลัง ${post ? post.values.mgdl : '–'}</span>
           ${diff !== null ? `<span class="d" style="color:${hi ? '#A85A10' : '#4B5563'}">${diff > 0 ? '+' : ''}${diff}</span>` : ''}</div>` : ''}</div></article>`;
-    }));
+    });
     $('#meals').innerHTML = cards.join('') || '<div class="empty">ไม่มีบันทึกอาหารในวันนี้</div>';
-    $$('#meals img[data-full]').forEach((im) => im.addEventListener('click', () =>
-      modal(`รูปอาหาร · ${im.dataset.full}`, `<img class="photo-full" src="${esc(im.src)}" alt="${esc(im.alt)}">`)));
+    // แสดงรูปย่อก่อน (เร็ว) กดแล้วค่อยเปิดรูปเต็ม
+    $$('#meals img[data-ph]').forEach((im) => {
+      const full = im.dataset.ph;
+      getDownloadURL(sRef(storage, full.replace(/\.jpg$/, '_t.jpg'))).catch(() => getDownloadURL(sRef(storage, full)))
+        .then((u) => { im.src = u; }).catch(() => {});
+      im.addEventListener('click', async () => {
+        const dlg = modal(`รูปอาหาร · ${im.dataset.full}`, `<img class="photo-full" src="${esc(im.src || '')}" alt="${esc(im.alt)}">`);
+        try { const u = await getDownloadURL(sRef(storage, full)); document.querySelectorAll('img.photo-full').forEach((x) => { if (x.src === im.src || !x.src) x.src = u; }); } catch { /* ใช้รูปย่อ */ }
+        return dlg;
+      });
+    });
   } catch (err) { console.error(err); $('#meals').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
 }
 
@@ -1700,7 +1747,7 @@ async function editPatient(p) {
   const dlg = modal(`แก้ไขข้อมูล ${fullName(p)}`, `
     <div class="grid2"><label class="field">ชื่อ<input name="firstName" maxlength="80" required value="${esc(p.firstName || '')}"></label>
       <label class="field">นามสกุล<input name="lastName" maxlength="80" required value="${esc(p.lastName || '')}"></label></div>
-    <div class="grid2"><label class="field">วันเกิด<input name="birthDate" type="date" value="${esc(p.birthDate || '')}"></label>
+    <div class="grid2"><label class="field">วันเกิด${thaiDateHtml('birthDate', p.birthDate)}</label>
       <label class="field">เพศ<select name="gender"><option value="">–</option>${Object.entries(GENDER_TEXT).filter(([k]) => k !== 'other' || p.gender === 'other').map(([k, l]) => `<option value="${k}" ${p.gender === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
     <div class="field">ค่าที่ให้คนไข้บันทึก${metricChecksHtml(metrics, (p.programs || []).includes('food'))}</div>
     <div class="field">โปรแกรม${programChecksHtml(p.programs || [])}</div>

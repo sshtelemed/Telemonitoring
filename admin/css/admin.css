@@ -295,3 +295,9 @@ tr.row-warn td { background: #FFFBF4; }
   .panel-head { padding: 8px 12px; }
   .tag { border: 1px solid currentColor; }
 }
+
+/* วันเกิดแบบไทย */
+.thdate { display: grid; grid-template-columns: 76px 1fr 92px; gap: 6px; }
+.thdate select, .thdate input { min-width: 0; padding-left: 8px; padding-right: 6px; }
+.thdate-msg { font-weight: 400; color: var(--muted, #6B7280); min-height: 1em; }
+.thdate-msg.bad { color: #B3302D; }

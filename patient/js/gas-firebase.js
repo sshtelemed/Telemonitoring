@@ -140,6 +140,51 @@ export async function setDoc(ref, data) { await api('set', { col: ref.col, id: r
 export async function addDoc(ref, data) { return api('add', { col: ref.col, data }); }
 export async function updateDoc(ref, data) { await api('update', { col: ref.col, id: ref.id, data }); }
 
+// ---------- แคชผลการอ่าน (เปิดหน้าได้ทันที) ----------
+// แสดงข้อมูลที่เคยโหลดไว้ในเครื่องก่อน แล้วไปดึงข้อมูลล่าสุดเบื้องหลัง ถ้าต่างจากเดิมค่อยวาดใหม่
+// key ต้องคงที่ต่อหน้าจอ (เช่น 'today', 'meals30') เพราะเงื่อนไขเวลาในคำค้นเปลี่ยนทุกครั้ง
+// เก็บแยกตามผู้ใช้ และล้างทั้งหมดเมื่อออกจากระบบ
+const QC = 'tm-qc:';
+const qcMem = new Map();
+const qcK = (key) => QC + (session?.uid || '') + ':' + key;
+function qcRead(key) {
+  const k = qcK(key);
+  if (qcMem.has(k)) return qcMem.get(k);
+  try { const s = localStorage.getItem(k); if (s) { const v = JSON.parse(s, reviver); qcMem.set(k, v); return v; } } catch { /* ignore */ }
+  return null;
+}
+function qcKeys() { const out = []; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(QC)) out.push(k); } } catch { /* ignore */ } return out; }
+function qcWrite(key, rows) {
+  const k = qcK(key); const v = { at: Date.now(), rows };
+  qcMem.set(k, v);
+  const s = JSON.stringify(v);
+  try { localStorage.setItem(k, s); } catch {
+    // พื้นที่เต็ม: ลบแคชเก่าครึ่งหนึ่งแล้วลองใหม่
+    const old = qcKeys().map((x) => { try { return [x, JSON.parse(localStorage.getItem(x)).at || 0]; } catch { return [x, 0]; } }).sort((a, b) => a[1] - b[1]);
+    old.slice(0, Math.ceil(old.length / 2)).forEach(([x]) => { try { localStorage.removeItem(x); } catch { /* ignore */ } });
+    try { localStorage.setItem(k, s); } catch { /* ใช้แค่ในหน่วยความจำ */ }
+  }
+}
+export function clearQueryCache() { qcMem.clear(); qcKeys().forEach((k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } }); }
+/** แก้แคชในเครื่องทันทีหลังเขียน/ลบ (ไม่ต้องรอโหลดใหม่) fn รับและคืน rows [{id, data}] */
+export function editCached(key, fn) { const c = qcRead(key); if (!c) return; try { qcWrite(key, fn(c.rows.slice())); } catch { /* ignore */ } }
+export function peekCached(key) { const c = qcRead(key); return c ? snapQuery(c.rows) : null; }
+// onData(snap, fromCache) ถูกเรียกได้ 2 ครั้ง: ครั้งแรกจากแคช (ทันที) และอีกครั้งเมื่อข้อมูลใหม่ต่างจากเดิม
+// maxAge (มิลลิวินาที): ถ้าแคชยังใหม่กว่านี้และไม่มีการเขียนข้อมูลตั้งแต่นั้น ไม่ต้องถามเซิร์ฟเวอร์ซ้ำ
+const qcEpoch = new Map();
+export function cachedDocs(key, q, onData, { maxAge = 0 } = {}) {
+  const c = qcRead(key);
+  if (c) { try { onData(snapQuery(c.rows), true); } catch (e) { console.error(e); } }
+  if (c && maxAge && Date.now() - c.at < maxAge && qcEpoch.get(key) === writeEpoch) return Promise.resolve(snapQuery(c.rows));
+  const epoch = writeEpoch;
+  return api('query', qArgs(q)).then((rows) => {
+    const same = !!c && JSON.stringify(c.rows) === JSON.stringify(rows);
+    qcWrite(key, rows); qcEpoch.set(key, epoch);
+    if (!same) onData(snapQuery(rows), false);
+    return snapQuery(rows);
+  }, (err) => { if (c) return snapQuery(c.rows); throw err; });
+}
+
 // Google Sheets ไม่มีระบบอัปเดตทันที จึงดึงข้อมูลใหม่ทุก 20 วินาที
 // ทุกรายการที่เฝ้าดูอยู่ใช้รอบเวลาเดียวกัน คำขอจึงถูกรวมส่งเป็นครั้งเดียว (ลดภาระเซิร์ฟเวอร์)
 const WATCHERS = new Set();
@@ -192,7 +237,7 @@ export async function signInWithEmailAndPassword(_a, email, password) {
   emit(toUser(session));
   return { user: currentUser };
 }
-export async function signOut() { clearSession(); emit(null); }
+export async function signOut() { clearQueryCache(); clearSession(); emit(null); }
 export async function sendPasswordResetEmail() { /* ต้นแบบนี้ให้ผู้ดูแลระบบตั้งรหัสใหม่ */ }
 // เปิดแอปเร็ว: ใช้ผล lineAuth ที่จำไว้ในเครื่อง (อายุไม่เกินอายุ session ฝั่งเซิร์ฟเวอร์)
 export function restoreLineAuth(r) { lastLineAuth = r; }
@@ -218,11 +263,33 @@ export async function uploadBytes(r, blob) {
     const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob);
   });
   await api('upload', { path: r.path, b64: String(dataUrl).split(',')[1] });
-  urlCache.set(r.path, dataUrl);
+  urlCache.set(r.path, dataUrl); phPut(r.path, dataUrl);
+}
+// รูปแต่ละรูปมีชื่อไม่ซ้ำและไม่ถูกแก้ทับ จึงเก็บไว้ในเครื่อง (IndexedDB) เปิดครั้งต่อไปไม่ต้องโหลดใหม่
+let phDbP = null;
+function phDb() {
+  if (!phDbP) phDbP = new Promise((res) => {
+    try { const r = indexedDB.open('tm-photos', 1); r.onupgradeneeded = () => r.result.createObjectStore('p'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); }
+  });
+  return phDbP;
+}
+async function phGet(path) {
+  const db = await phDb(); if (!db) return null;
+  return new Promise((res) => { try { const t = db.transaction('p').objectStore('p').get(path); t.onsuccess = () => res(t.result || null); t.onerror = () => res(null); } catch { res(null); } });
+}
+async function phPut(path, url) {
+  const db = await phDb(); if (!db || typeof url !== 'string' || url.length > 1500000) return;
+  try { db.transaction('p', 'readwrite').objectStore('p').put(url, path); } catch { /* ignore */ }
 }
 export async function getDownloadURL(r) {
   if (urlCache.has(r.path)) return urlCache.get(r.path);
-  const url = await api('file', { path: r.path });
-  urlCache.set(r.path, url);
-  return url;
+  const p = (async () => {
+    const hit = await phGet(r.path);
+    if (hit) return hit;
+    const url = await api('file', { path: r.path });
+    phPut(r.path, url);
+    return url;
+  })();
+  urlCache.set(r.path, p);
+  try { return await p; } catch (e) { urlCache.delete(r.path); throw e; }
 }
