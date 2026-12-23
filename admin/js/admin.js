@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261223d';
+} from './gas-firebase.js?v=20261223g';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223d';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223g';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261223d';
+} from './evaluate.js?v=20261223g';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -1180,32 +1180,64 @@ async function viewPatients() {
     <div class="page-head"><div><h1>${isNurse() ? 'คนไข้' : 'คนไข้ของฉัน'}</h1><span class="sub" id="count"></span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input class="search" id="search" placeholder="ค้นหาชื่อ หรือ HN" aria-label="ค้นหาคนไข้">
       ${isNurse() ? '<button class="btn btn-primary" id="addPatient">+ ลงทะเบียนคนไข้ (ไม่ใช้แอป)</button>' : ''}</div></div>
+    <div class="fchips" id="pFilter" role="group" aria-label="กรองตามสถานะ"></div>
     <section class="panel"><div class="table-wrap"><table><thead><tr><th>คนไข้</th><th>โปรแกรม</th><th>ความดันล่าสุด</th><th>น้ำตาลล่าสุด</th><th>บันทึกล่าสุด</th><th>สถานะ</th></tr></thead>
     <tbody id="pBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
   let patients = [];
   try { patients = await loadPatients(); }
   catch (err) { console.error(err); $('#pBody').innerHTML = '<tr><td colspan="6" class="empty">โหลดไม่สำเร็จ</td></tr>'; return; }
 
+  // โน้ตทีมต่อคนไข้ (แสดงไอคอน 📝 ในรายชื่อ)
+  const noteCount = new Map();
+  // ตัวกรองตามสถานะ (จำค่าที่เลือกไว้ระหว่างเปิดหน้า)
+  const abn = (x) => x && (x.level === 'warning' || x.level === 'critical');
+  const STALE_DAYS = 3;
+  const FILTERS = [
+    ['all', 'ทั้งหมด', () => true],
+    ['abn', 'ค่าล่าสุดผิดปกติ', (p) => abn(p.latest?.bp) || abn(p.latest?.glucose)],
+    ['stale', `ไม่ได้บันทึกเกิน ${STALE_DAYS} วัน`, (p) => p.status === 'active' && (!p.lastVitalAt || Date.now() - toDate(p.lastVitalAt).getTime() > STALE_DAYS * 86400000)],
+    ['active', 'ใช้งาน (ผูก LINE)', (p) => p.status === 'active'],
+    ['staff', 'ติดตามทางหลังบ้าน', (p) => p.status !== 'active' && p.source === 'staff'],
+    ['nolink', 'ไม่ได้ผูก LINE', (p) => p.status !== 'active' && p.source !== 'staff'],
+    ['notes', '📝 มีโน้ตทีม', (p) => noteCount.get(p.id) > 0],
+  ];
+  let fKey = sessionStorage.getItem('tm-pfilter') || 'all';
+  if (!FILTERS.some((f) => f[0] === fKey)) fKey = 'all';
+  let query_ = '';
+  const apply = () => {
+    const f = FILTERS.find((x) => x[0] === fKey)[2];
+    const q = query_;
+    const base = q ? patients.filter((p) => fullName(p).toLowerCase().includes(q) || String(p.hn || '').includes(q)) : patients;
+    $('#pFilter').innerHTML = FILTERS.map(([k, l, fn]) => {
+      const n = base.filter(fn).length;
+      if (k !== 'all' && k !== fKey && !n) return '';
+      return `<button type="button" data-f="${k}" aria-pressed="${k === fKey}" class="${k === 'abn' && n ? 'warn' : ''}">${esc(l)} <b>${n}</b></button>`;
+    }).join('');
+    $$('#pFilter [data-f]').forEach((b) => b.addEventListener('click', () => { fKey = b.dataset.f; sessionStorage.setItem('tm-pfilter', fKey); apply(); }));
+    draw(base.filter(f));
+  };
   const draw = (list) => {
     $('#count').textContent = `${list.length} คน`;
     $('#pBody').innerHTML = list.map((p) => {
       const bp = p.latest?.bp, g = p.latest?.glucose;
+      const nc = noteCount.get(p.id) || 0;
       return `<tr class="click" data-id="${p.id}">
-        <td><div style="font-weight:600">${esc(fullName(p))}</div><div class="muted small">HN ${esc(p.hn)}</div></td>
+        <td><div style="font-weight:600">${esc(fullName(p))}${nc ? ` <span class="note-ic" title="มีโน้ตทีม ${nc} รายการ">📝 ${nc}</span>` : ''}</div><div class="muted small">HN ${esc(p.hn)}</div></td>
         <td>${(p.programs || []).map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x] || x)}</span>`).join(' ')}</td>
-        <td>${bp ? `<span class="tag ${bp.level}">${bp.values.sys}/${bp.values.dia}</span>` : '<span class="muted">–</span>'}</td>
-        <td>${g ? `<span class="tag ${g.level}">${g.values.mgdl}</span>` : '<span class="muted">–</span>'}</td>
+        <td>${bp ? `<span class="tag ${bp.level}">${bp.values.sys}/${bp.values.dia} <small>mmHg</small></span>` : '<span class="muted">–</span>'}</td>
+        <td>${g ? `<span class="tag ${g.level}">${g.values.mgdl} <small>mg/dL</small></span>` : '<span class="muted">–</span>'}</td>
         <td class="muted">${fmtDT(toDate(p.lastVitalAt))}</td>
         <td>${p.status === 'active' ? '<span class="tag normal">ใช้งาน</span>' : p.source === 'staff' ? '<span class="tag blue">ติดตามทางหลังบ้าน</span>' : '<span class="tag info">ไม่ได้ผูก LINE</span>'}</td></tr>`;
     }).join('') || '<tr><td colspan="6" class="empty">ไม่พบคนไข้</td></tr>';
     $$('tr[data-id]').forEach((tr) => tr.addEventListener('click', () => { location.hash = `#/patient/${tr.dataset.id}`; }));
   };
-  draw(patients);
+  apply();
+  getDocs(query(collection(db, 'staffNotes'))).then((snap) => {
+    snap.docs.forEach((d) => { const pid = d.data().patientId; noteCount.set(pid, (noteCount.get(pid) || 0) + 1); });
+    if (noteCount.size) apply();
+  }).catch(() => {});
   $('#addPatient')?.addEventListener('click', createPatientDialog);
-  $('#search').addEventListener('input', (e) => {
-    const s = e.target.value.trim().toLowerCase();
-    draw(s ? patients.filter((p) => fullName(p).toLowerCase().includes(s) || String(p.hn || '').includes(s)) : patients);
-  });
+  $('#search').addEventListener('input', (e) => { query_ = e.target.value.trim().toLowerCase(); apply(); });
 }
 
 // ============================================================
@@ -1450,7 +1482,7 @@ async function loadPatientData(p, days) {
   // ---- ตารางน้ำตาล (แสดงสูงสุด 14 วันล่าสุด) ----
   const glu = vitals.filter((v) => v.type === 'glucose');
   $('#gPanel').hidden = !glu.length && !metricsOf(p).includes('glucose');
-  const cols = ['pre_breakfast', 'post_breakfast', 'pre_lunch', 'post_lunch', 'pre_dinner', 'post_dinner', 'bedtime'];
+  const cols = ['wakeup', 'pre_breakfast', 'post_breakfast', 'pre_lunch', 'post_lunch', 'pre_dinner', 'post_dinner', 'bedtime'];
   const byDay = new Map();
   for (const v of glu) {
     const d = toDate(v.takenAt); const k = dayKey(d);
@@ -1463,15 +1495,19 @@ async function loadPatientData(p, days) {
     return `<td class="${v.level === 'critical' ? 'crit' : v.level === 'warning' ? 'hi' : ''}" data-v="${v.id}">${v.values.mgdl}</td>`;
   };
   const rows = [...byDay.values()].sort((a, b) => b.date - a.date).slice(0, 14);
-  const avgCol = (c) => { const a = glu.filter((v) => v.context === c).map((v) => v.values.mgdl); return a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : '–'; };
+  // สรุปแยกจากตาราง: สูงสุด / ต่ำสุด / เฉลี่ย / จำนวนครั้ง ต่อช่วงเวลา (คิดจากทุกค่าในช่วงที่เลือก)
+  const colVals = (c) => (c === '__other' ? glu.filter((v) => !cols.includes(v.context)) : glu.filter((v) => v.context === c)).map((v) => v.values.mgdl);
+  const STATS = [['สูงสุด', (a) => Math.max(...a)], ['ต่ำสุด', (a) => Math.min(...a)], ['เฉลี่ย', (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length)], ['จำนวนครั้ง', (a) => a.length]];
+  const sumRows = STATS.map(([label, fn], i) => `<tr class="gsum${i === 0 ? ' first' : ''}"><td>${label}</td>${[...cols, '__other'].map((c) => { const a = colVals(c); return `<td>${a.length ? fn(a) : '–'}</td>`; }).join('')}</tr>`).join('');
   $('#gTable').innerHTML = rows.length ? `<table class="g7"><thead>
-    <tr><th rowspan="2">วันที่</th><th colspan="2">เช้า</th><th colspan="2">กลางวัน</th><th colspan="2">เย็น</th><th rowspan="2">ก่อนนอน</th><th rowspan="2">อื่นๆ</th></tr>
+    <tr><th rowspan="2">วันที่</th><th rowspan="2">ตื่นนอน</th><th colspan="2">เช้า</th><th colspan="2">กลางวัน</th><th colspan="2">เย็น</th><th rowspan="2">ก่อนนอน</th><th rowspan="2">อื่นๆ</th></tr>
     <tr><th>ก่อน</th><th>หลัง</th><th>ก่อน</th><th>หลัง</th><th>ก่อน</th><th>หลัง</th></tr></thead><tbody>
     ${rows.map((r) => `<tr class="click" data-day="${r.date.getTime()}"><td style="font-weight:600">${esc(r.date.toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short' }))}</td>
       ${cols.map((c) => cell(r.slots[c])).join('')}
       <td>${r.other.map((v) => `<span class="${v.level !== 'normal' ? 'tag ' + v.level : ''}" title="${esc(slotLabel(v.context))}">${v.values.mgdl}</span>`).join(' ') || '<span class="muted">–</span>'}</td></tr>`).join('')}
-    <tr style="background:#FAFBFC;font-weight:700"><td>เฉลี่ย</td>${cols.map((c) => `<td>${avgCol(c)}</td>`).join('')}<td></td></tr>
-    </tbody></table>` : '<div class="empty">ไม่มีข้อมูลน้ำตาลในช่วงนี้</div>';
+    </tbody>
+    <tbody class="gsum-body"><tr class="gsum-gap"><td colspan="${cols.length + 2}"></td></tr>
+    <tr class="gsum-head"><td colspan="${cols.length + 2}">สรุปช่วงที่เลือก (${glu.length} ครั้ง)</td></tr>${sumRows}</tbody></table>` : '<div class="empty">ไม่มีข้อมูลน้ำตาลในช่วงนี้</div>';
 
   if ((p.programs || []).includes('food')) {
     loadMealTable(p, start, glu, t).then((mealDays) => {
@@ -1990,7 +2026,7 @@ async function viewStaff() {
     <td><span class="tag blue">${ROLE_TEXT[s.role] || s.role}</span></td><td>${s.empId ? `<div><b>${esc(s.empId)}</b> <span class="muted small">รหัสพนักงาน</span></div>` : ''}${s.email ? `<div class="muted small">${esc(s.email)}</div>` : ''}</td>
     <td>${s.lineUserId ? `<span class="tag normal">ผูกแล้ว</span> <span class="muted small">${esc(s.lineName || '')}</span>` : '<span class="muted">–</span>'}</td>
     <td>${s.active ? '<span class="tag normal">ใช้งาน</span>' : '<span class="tag info">ปิดใช้งาน</span>'}</td>
-    <td style="text-align:right"><button class="btn btn-sm" data-login="${s.uid}">รหัสเข้าระบบ</button> ${s.uid !== S.user.uid ? `<button class="btn btn-sm" data-toggle="${s.uid}" data-active="${s.active ? 'false' : 'true'}">${s.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</button>` : ''}</td></tr>`).join('');
+    <td style="text-align:right"><button class="btn btn-sm" data-sedit="${s.uid}">แก้ไข</button> <button class="btn btn-sm" data-login="${s.uid}">รหัสเข้าระบบ</button> ${s.uid !== S.user.uid ? `<button class="btn btn-sm" data-toggle="${s.uid}" data-active="${s.active ? 'false' : 'true'}">${s.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</button>` : ''}</td></tr>`).join('');
   $$('[data-login]').forEach((b) => b.addEventListener('click', async () => {
     const st = list.find((x) => x.uid === b.dataset.login);
     const { action, form } = await modal(`รหัสเข้าระบบ · ${st.name}`, `
@@ -2005,13 +2041,30 @@ async function viewStaff() {
       toast(form.password.value ? 'บันทึกแล้ว · แจ้งรหัสผ่านใหม่ให้ผู้ใช้' : 'บันทึกแล้ว'); viewStaff();
     } catch (err) { toast(errMsg(err)); }
   }));
+  $$('[data-sedit]').forEach((b) => b.addEventListener('click', async () => {
+    const st = list.find((x) => x.uid === b.dataset.sedit);
+    if (!st) return;
+    const self = st.uid === S.user.uid;
+    const { action, form } = await modal(`แก้ไขผู้ใช้งาน · ${st.name}`, `
+      <div class="grid2"><label class="field">ชื่อ-นามสกุล<input name="name" required maxlength="80" value="${esc(st.name || '')}"></label>
+        <label class="field">ตำแหน่ง<input name="title" maxlength="80" value="${esc(st.title || '')}"></label></div>
+      <label class="field">บทบาท<select name="role" ${self ? 'disabled' : ''}>${Object.entries(ROLE_TEXT).map(([k, l]) => `<option value="${k}" ${st.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <p class="muted small">${self ? 'เปลี่ยนบทบาทของตัวเองไม่ได้' : 'ถ้าเปลี่ยนบทบาท ผู้ใช้คนนี้ต้องเข้าสู่ระบบใหม่ · บทบาท <b>แพทย์</b> จะขึ้นในช่อง "แพทย์ผู้ดูแล" ของคนไข้'}</p>`,
+    [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+    if (action !== 'ok') return;
+    try {
+      await call('updateStaffProfile', { uid: st.uid, name: form.name.value, title: form.title.value, role: self ? st.role : form.role.value });
+      delete MEMO.doctors; toast('บันทึกแล้ว'); viewStaff();
+    } catch (err) { toast(errMsg(err)); }
+  }));
   $$('[data-toggle]').forEach((b) => b.addEventListener('click', async () => {
     try { await call('setStaffActive', { uid: b.dataset.toggle, active: b.dataset.active === 'true' }); viewStaff(); } catch (err) { toast(errMsg(err)); }
   }));
   $('#add').addEventListener('click', async () => {
     const { action, form } = await modal('เพิ่มผู้ใช้งาน', `
       <div class="grid2"><label class="field">ชื่อ-นามสกุล<input name="name" required></label><label class="field">ตำแหน่ง<input name="title" placeholder="เช่น พยาบาล Tele / อายุรแพทย์"></label></div>
-      <label class="field">บทบาท<select name="role"><option value="nurse">พยาบาล</option><option value="doctor">แพทย์</option><option value="admin">ผู้ดูแลระบบ</option></select></label>
+      <label class="field">บทบาท<select name="role" required><option value="">— เลือกบทบาท —</option><option value="doctor">แพทย์</option><option value="nurse">พยาบาล</option><option value="admin">ผู้ดูแลระบบ</option></select></label>
+      <p class="muted small" style="margin-top:-6px">เลือก <b>แพทย์</b> เพื่อให้ชื่อขึ้นในช่อง "แพทย์ผู้ดูแล" ของคนไข้</p>
       <div class="grid2"><label class="field">รหัสพนักงาน (ใช้ login)<input name="empId" maxlength="20" autocapitalize="characters" placeholder="เช่น 12345"></label>
         <label class="field">อีเมล (ไม่บังคับ)<input name="email" type="email"></label></div>
       <p class="muted small">ใส่รหัสพนักงานหรืออีเมลอย่างน้อย 1 อย่าง ใช้อย่างใดอย่างหนึ่งเข้าระบบได้</p>
@@ -2019,6 +2072,7 @@ async function viewStaff() {
       <p class="muted small">ลืมรหัสผ่าน: ผู้ดูแลระบบกด "รหัสเข้าระบบ" ในหน้านี้เพื่อตั้งรหัสใหม่ให้</p>`,
     [['ยกเลิก', 'cancel'], ['สร้างบัญชี', 'ok', 'btn-primary']]);
     if (action !== 'ok') return;
+    if (!form.role.value) return toast('กรุณาเลือกบทบาท');
     try {
       await call('createStaff', { name: form.name.value, title: form.title.value, role: form.role.value, empId: form.empId.value, email: form.email.value, password: form.password.value });
       toast('สร้างบัญชีแล้ว'); viewStaff();

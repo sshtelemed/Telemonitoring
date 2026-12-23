@@ -84,12 +84,13 @@ tr.click:hover td { background: #F7FAFE; }
 .g7 td.na { color: #A8ADB7; }
 
 /* tags & buttons */
-.tag { display: inline-flex; align-items: center; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 4px; border: 1px solid transparent; white-space: nowrap; }
-.tag.critical { background: var(--red-bg); color: var(--red); border-color: #F8D4D4; }
-.tag.warning { background: var(--orange-bg); color: var(--orange); border-color: #FBE0C2; }
-.tag.normal { background: var(--green-bg); color: var(--green); border-color: #D3EDCB; }
-.tag.info { background: var(--slate-bg); color: var(--slate); border-color: #DDE2EC; }
-.tag.blue { background: var(--blue-bg); color: var(--primary); border-color: #CDE4FC; }
+.tag { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 500; padding: 3px 12px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; line-height: 1.5; }
+.tag small { font-size: 11px; font-weight: 400; opacity: .85; }
+.tag.critical { background: #FFF1F1; color: #D9463F; border-color: #F8CFCD; }
+.tag.warning { background: #FFF6EE; color: #E2772B; border-color: #FAD9BE; }
+.tag.normal { background: #F0FAF0; color: #3E9E44; border-color: #CDEBCC; }
+.tag.info { background: #F5F6F9; color: #66748C; border-color: #E1E5EC; }
+.tag.blue { background: #F0F7FF; color: #3286E0; border-color: #CFE3FB; }
 .badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--red-num); color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
 .btn { min-height: 36px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--line-strong); background: #fff; color: var(--text); font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; white-space: nowrap; }
 .btn:hover { border-color: #B7C9E2; }
@@ -322,3 +323,21 @@ tr.row-warn td { background: #FFFBF4; }
 .mg.hi { background: var(--orange-bg); color: var(--orange); font-weight: 600; }
 tr.sel td { background: #EEF5FE !important; }
 .m-sub { margin: 0 0 2px; font-size: 15px; }
+
+/* ---------- ตัวกรองรายชื่อคนไข้ ---------- */
+.fchips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.fchips button { font: inherit; font-size: 13px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line-strong); background: #fff; color: var(--text-2); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.fchips button b { font-weight: 600; color: var(--muted); }
+.fchips button:hover { border-color: #B9CFEA; }
+.fchips button[aria-pressed="true"] { background: #F0F7FF; border-color: #9CC4F2; color: #1F63B8; }
+.fchips button[aria-pressed="true"] b { color: #1F63B8; }
+.fchips button.warn b { color: #E2772B; }
+.note-ic { font-size: 12px; font-weight: 500; color: #9A7B12; background: #FFFBEA; border: 1px solid #F3E3A6; border-radius: 999px; padding: 0 7px; margin-left: 4px; }
+
+/* สรุปตารางน้ำตาล (แยกจากตารางรายวัน พื้นสีอ่อน) */
+.gsum-gap td { height: 10px; padding: 0 !important; border: none !important; background: #fff !important; }
+.gsum-head td { background: #EEF5FD; color: #1F63B8; font-weight: 600; font-size: 12.5px; text-align: left !important; padding: 8px 14px !important; border-top: 1px solid #D9E7F8; border-radius: 0; }
+.gsum td { background: #F6FAFE; color: #3C4A5C; font-size: 13px; border-top: 1px solid #E6EFFA; }
+.gsum td:first-child { font-weight: 600; color: #1F63B8; }
+.gsum:last-child td { color: #6B7280; font-size: 12px; }
+@media print { .gsum td, .gsum-head td { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
