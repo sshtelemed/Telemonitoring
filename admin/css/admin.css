@@ -301,3 +301,24 @@ tr.row-warn td { background: #FFFBF4; }
 .thdate select, .thdate input { min-width: 0; padding-left: 8px; padding-right: 6px; }
 .thdate-msg { font-weight: 400; color: var(--muted, #6B7280); min-height: 1em; }
 .thdate-msg.bad { color: #B3302D; }
+
+/* ---------- โน้ตทีม (คล้ายโน้ตใน LINE) ---------- */
+.tnotes { border-left: 4px solid #F2C14E; }
+.tn-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; align-items: start; }
+.tn { background: #FFFBEA; border: 1px solid #F3E3A6; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.tn p { margin: 0; white-space: pre-line; word-break: break-word; line-height: 1.5; }
+.tn-meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.tn-act { display: flex; gap: 2px; flex: none; }
+.tn-act .icon-btn { width: 28px; height: 28px; border: none; background: none; border-radius: 6px; cursor: pointer; font-size: 14px; color: var(--muted); }
+.tn-act .icon-btn:hover { background: #F5ECC8; color: var(--text); }
+.tn-more { grid-column: 1 / -1; justify-self: start; }
+
+/* ---------- ตารางอาหารรายวัน ---------- */
+.mtab td, .mtab th { vertical-align: top; }
+.mtab th { text-align: left; }
+.mcell { min-width: 150px; font-size: 13px; line-height: 1.45; }
+.mcell > div + div { margin-top: 3px; }
+.mg { display: inline-block; margin-top: 4px; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--blue-bg); color: var(--primary-dark); }
+.mg.hi { background: var(--orange-bg); color: var(--orange); font-weight: 600; }
+tr.sel td { background: #EEF5FE !important; }
+.m-sub { margin: 0 0 2px; font-size: 15px; }

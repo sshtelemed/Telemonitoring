@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261223c';
+} from './gas-firebase.js?v=20261223d';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223c';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223d';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261223c';
+} from './evaluate.js?v=20261223d';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -1296,6 +1296,9 @@ async function viewPatient(pid) {
         ${S.role === 'admin' ? '<button class="btn btn-danger" id="delPatient">ลบคนไข้</button>' : ''}
         <button class="btn btn-primary" id="print">พิมพ์ / บันทึก PDF</button></div>
     </div>
+    <section class="panel no-print tnotes" id="tnPanel"><div class="panel-head"><h2>📝 โน้ตทีม <span class="muted small" style="font-weight:400">เจ้าหน้าที่เท่านั้น · คนไข้ไม่เห็น</span></h2>
+      <span style="display:flex;gap:10px;align-items:center"><span class="muted small" id="tnCount"></span><button class="btn btn-sm btn-primary" id="tnAdd">+ เพิ่มโน้ต</button></span></div>
+      <div class="panel-body"><div class="tn-list" id="tnList"><span class="muted small">กำลังโหลด…</span></div></div></section>
     <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<button data-days="${d}" aria-pressed="${d === 30}">${d} วัน</button>`).join('')}</div>
     <div id="vDetail" class="no-print" aria-live="polite"></div>
     ${panel('bp', 'ความดันโลหิต <span class="unit">mmHg</span>')}
@@ -1308,7 +1311,9 @@ async function viewPatient(pid) {
     ${panel('spo2', 'ออกซิเจนปลายนิ้ว <span class="unit">%</span>')}
     ${panel('temp', 'อุณหภูมิ <span class="unit">°C</span>')}
     ${panel('weight', 'น้ำหนัก <span class="unit">kg</span>')}
-    ${(p.programs || []).includes('food') ? `<section class="panel"><div class="panel-head"><h2 id="mealTitle">อาหารและน้ำตาลรายมื้อ</h2><span class="muted small no-print">คลิกแถววันที่ในตารางน้ำตาลเพื่อเปลี่ยนวัน</span></div><div class="panel-body"><div class="meals" id="meals"></div></div></section>` : ''}
+    ${(p.programs || []).includes('food') ? `<section class="panel"><div class="panel-head"><h2>อาหารรายวัน</h2><span class="muted small" id="mSum"></span></div>
+      <div class="table-wrap" id="mTable"><div class="empty">กำลังโหลด…</div></div>
+      <div class="panel-body" style="border-top:1px solid var(--line-2)"><h3 id="mealTitle" class="m-sub">รูปอาหาร</h3><span class="muted small no-print">คลิกแถวในตารางอาหารหรือตารางน้ำตาลเพื่อเปลี่ยนวัน</span><div class="meals" id="meals"></div></div></section>` : ''}
     ${(p.programs || []).includes('cgm') ? `<section class="panel" id="cgmPanel"><div class="panel-head"><h2>ประวัติการติดเซนเซอร์ CGM</h2>
       <span style="display:flex;gap:8px;align-items:center"><span class="muted small" id="cgmSum"></span>${isNurse() ? '<button class="btn btn-sm btn-primary no-print" id="addSensor">+ ติดเซนเซอร์รอบใหม่</button>' : ''}</span></div>
       <div class="table-wrap" id="cgmList"><div class="empty">กำลังโหลด…</div></div></section>` : ''}
@@ -1359,6 +1364,8 @@ async function viewPatient(pid) {
 
   loadPatientData(p, days);
   loadNotes(pid);
+  loadTeamNotes(pid);
+  $('#tnAdd').addEventListener('click', () => teamNoteDialog(pid));
   if (p.lineUserId) getDoc(doc(db, 'avatars', 'line:' + p.lineUserId)).then((a) => {
     const src = a.exists() ? a.data().avatar : '';
     if (src && $('#pAvatar')) { $('#pAvatar').src = src; $('#pAvatar').hidden = false; }
@@ -1397,7 +1404,7 @@ async function loadPatientData(p, days) {
       valueLabels: true,
       series: [{ label: 'ตัวบน', color: BP_SYS, points: bp.map((v) => pt(v, v.values.sys, sysLevel(v.values.sys, t))) },
         { label: 'ตัวล่าง', color: BP_DIA, points: bp.map((v) => pt(v, v.values.dia, diaLevel(v.values.dia, t))) }],
-      lines: [{ v: t.bp.sysHigh, label: `ตัวบน ไม่เกิน ${t.bp.sysHigh}`, color: BP_SYS }, { v: t.bp.diaHigh, label: `ตัวล่าง ไม่เกิน ${t.bp.diaHigh}`, color: BP_DIA }] }),
+      lines: [{ v: t.bp.sysHigh, label: `${t.bp.sysHigh}`, color: BP_SYS }, { v: t.bp.diaHigh, label: `${t.bp.diaHigh}`, color: BP_DIA }] }),
     `เฉลี่ย ${Math.round(avg(sys))}/${Math.round(avg(dia))} mmHg · ${bp.length} ครั้ง · ในเกณฑ์ ${pctOk(bp)}%`);
     const withP = bp.filter((v) => v.values.pulse);
     const pul = withP.map((v) => v.values.pulse);
@@ -1467,9 +1474,11 @@ async function loadPatientData(p, days) {
     </tbody></table>` : '<div class="empty">ไม่มีข้อมูลน้ำตาลในช่วงนี้</div>';
 
   if ((p.programs || []).includes('food')) {
-    const latestDay = rows[0]?.date || startOfDay();
-    loadMeals(p, latestDay, glu);
-    $$('tr[data-day]').forEach((tr) => tr.addEventListener('click', () => loadMeals(p, new Date(Number(tr.dataset.day)), glu)));
+    loadMealTable(p, start, glu, t).then((mealDays) => {
+      const latestDay = [mealDays[0], rows[0]?.date].filter(Boolean).sort((a, b) => b - a)[0] || startOfDay();
+      loadMeals(p, latestDay, glu);
+      $$('tr[data-day]').forEach((tr) => tr.addEventListener('click', () => loadMeals(p, new Date(Number(tr.dataset.day)), glu)));
+    });
   }
 
   // ---- คลิกจุดบนกราฟ / ช่องในตาราง → แสดงรายละเอียด ----
@@ -1700,9 +1709,46 @@ async function importBatchesDialog(p, done) {
   } catch (err) { toast(errMsg(err)); }
 }
 
+// ตารางอาหารรายวัน (ข้อความ) วันละ 1 แถว: เวลา + คำบรรยาย + น้ำตาลก่อน→หลังมื้อนั้น
+async function loadMealTable(p, start, glu, t) {
+  const box = $('#mTable');
+  let meals = [];
+  try {
+    const snap = await getDocs(query(collection(db, 'meals'), where('patientId', '==', p.id),
+      where('eatenAt', '>=', Timestamp.fromMillis(start)), orderBy('eatenAt', 'desc'), limit(500)));
+    meals = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch (err) { console.error(err); if (box) box.innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; return []; }
+  const days = new Map();
+  for (const m of meals) {
+    const d = toDate(m.eatenAt); const k = dayKey(d);
+    if (!days.has(k)) days.set(k, { date: startOfDay(d), cells: {} });
+    (days.get(k).cells[m.meal] ||= []).push(m);
+  }
+  const list = [...days.values()].sort((a, b) => b.date - a.date);
+  const gFor = (date, ctx) => glu.find((v) => v.context === ctx && dayKey(toDate(v.takenAt)) === dayKey(date));
+  const cell = (r, meal) => {
+    const ms = (r.cells[meal] || []).slice().sort((a, b) => toDate(a.eatenAt) - toDate(b.eatenAt));
+    if (!ms.length) return '<td class="na">–</td>';
+    const pre = meal !== 'snack' ? gFor(r.date, `pre_${meal}`) : null;
+    const post = meal !== 'snack' ? gFor(r.date, `post_${meal}`) : null;
+    const hi = post && post.values.mgdl > t.glucose.postHigh;
+    return `<td class="mcell">${ms.map((m) => `<div><b>${esc(fmtTime(toDate(m.eatenAt)))}</b> ${m.caption ? esc(m.caption) : '<span class="muted">(มีรูป ไม่มีคำบรรยาย)</span>'}</div>`).join('')}
+      ${pre || post ? `<div class="mg ${hi ? 'hi' : ''}">น้ำตาล ${pre ? pre.values.mgdl : '–'} → ${post ? post.values.mgdl : '–'}</div>` : ''}</td>`;
+  };
+  if (box) {
+    box.innerHTML = list.length ? `<table class="mtab"><thead><tr><th>วันที่</th>${MEALS.map((m) => `<th>${esc(m.label)}</th>`).join('')}</tr></thead><tbody>
+      ${list.map((r) => `<tr class="click" data-day="${r.date.getTime()}"><td style="font-weight:600;white-space:nowrap">${esc(r.date.toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short' }))}</td>${MEALS.map((m) => cell(r, m.id)).join('')}</tr>`).join('')}
+      </tbody></table><p class="muted small" style="padding:8px 4px 0">น้ำตาล ก่อน → หลังมื้อ · สีส้ม = หลังอาหารเกิน ${t.glucose.postHigh} mg/dL</p>` : '<div class="empty">ไม่มีบันทึกอาหารในช่วงนี้</div>';
+  }
+  const sum = $('#mSum');
+  if (sum) sum.textContent = meals.length ? `${meals.length} มื้อ · ${list.length} วัน` : '';
+  return list.map((r) => r.date);
+}
+
 async function loadMeals(p, day, glu) {
   const from = startOfDay(day); const to = new Date(from.getTime() + 86400000);
-  $('#mealTitle').textContent = `อาหารและน้ำตาลรายมื้อ · ${from.toLocaleDateString('th-TH', { weekday: 'long', day: 'numeric', month: 'short' })}`;
+  $('#mealTitle').textContent = `รูปอาหาร · ${from.toLocaleDateString('th-TH', { weekday: 'long', day: 'numeric', month: 'short' })}`;
+  $$('#mTable tr[data-day]').forEach((tr) => tr.classList.toggle('sel', Number(tr.dataset.day) === from.getTime()));
   try {
     const snap = await getDocs(query(collection(db, 'meals'), where('patientId', '==', p.id),
       where('eatenAt', '>=', Timestamp.fromDate(from)), where('eatenAt', '<', Timestamp.fromDate(to)), orderBy('eatenAt', 'desc')));
@@ -1733,6 +1779,51 @@ async function loadMeals(p, day, glu) {
       });
     });
   } catch (err) { console.error(err); $('#meals').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
+}
+
+// ---------- โน้ตทีม: สื่อสาร / ส่งเวรระหว่างเจ้าหน้าที่ (คนไข้มองไม่เห็น ไม่ออกในหน้าพิมพ์) ----------
+let TN_ALL = false;
+async function loadTeamNotes(pid) {
+  const box = $('#tnList');
+  if (!box) return;
+  try {
+    const snap = await getDocs(query(collection(db, 'staffNotes'), where('patientId', '==', pid), orderBy('createdAt', 'desc'), limit(200)));
+    const notes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    $('#tnCount').textContent = notes.length ? `${notes.length} โน้ต` : '';
+    const shown = TN_ALL ? notes : notes.slice(0, 6);
+    const mine = (n) => n.authorUid === S.user.uid || S.role === 'admin';
+    box.innerHTML = shown.map((n) => `<article class="tn">
+        <p>${esc(n.text)}</p>
+        <div class="tn-meta"><span>${esc(fmtDT(toDate(n.createdAt)))} น. · <b>${esc(n.authorName || 'เจ้าหน้าที่')}</b>${n.updatedAt ? ` · <span title="แก้ไข ${esc(fmtDT(toDate(n.updatedAt)))} ${esc(n.updatedByName || '')}">แก้ไขแล้ว</span>` : ''}</span>
+        ${mine(n) ? `<span class="tn-act"><button class="icon-btn" data-tn-edit="${esc(n.id)}" title="แก้ไข" aria-label="แก้ไขโน้ต">✎</button><button class="icon-btn" data-tn-del="${esc(n.id)}" title="ลบ" aria-label="ลบโน้ต">🗑</button></span>` : ''}</div></article>`).join('')
+      + (notes.length > 6 ? `<button class="btn btn-sm tn-more" id="tnMore">${TN_ALL ? 'ย่อ' : `ดูทั้งหมด (${notes.length})`}</button>` : '')
+      || '<span class="muted small">ยังไม่มีโน้ต · ใช้ฝากงาน ส่งเวร หรือแจ้งทีมเกี่ยวกับคนไข้รายนี้</span>';
+    $('#tnMore')?.addEventListener('click', () => { TN_ALL = !TN_ALL; loadTeamNotes(pid); });
+    $$('[data-tn-edit]', box).forEach((b) => b.addEventListener('click', () => teamNoteDialog(pid, notes.find((n) => n.id === b.dataset.tnEdit))));
+    $$('[data-tn-del]', box).forEach((b) => b.addEventListener('click', async () => {
+      const n = notes.find((x) => x.id === b.dataset.tnDel);
+      const { action } = await modal('ลบโน้ต', `<p style="white-space:pre-line">${esc(n.text)}</p><p class="muted small">ลบแล้วกู้คืนไม่ได้</p>`, [['ยกเลิก', 'cancel'], ['ลบ', 'ok', 'btn-danger']]);
+      if (action !== 'ok') return;
+      try { await call('staffNote', { op: 'delete', id: n.id }); toast('ลบโน้ตแล้ว'); loadTeamNotes(pid); } catch (err) { toast(errMsg(err)); }
+    }));
+  } catch (err) { console.error(err); box.innerHTML = '<span class="muted small">โหลดโน้ตไม่สำเร็จ</span>'; }
+}
+async function teamNoteDialog(pid, n = null) {
+  const dlg = modal(n ? 'แก้ไขโน้ต' : 'เพิ่มโน้ตทีม', `
+    <p class="muted small">เห็นเฉพาะเจ้าหน้าที่ในระบบหลังบ้าน คนไข้มองไม่เห็น</p>
+    <label class="field">โน้ต<textarea name="tn" rows="5" maxlength="1000" required placeholder="เช่น ฝากโทรติดตามค่าน้ำตาลพรุ่งนี้เช้า / คนไข้แจ้งว่าเปลี่ยนเบอร์โทร">${esc(n?.text || '')}</textarea></label>
+    <span class="muted small" id="tnLen" style="align-self:flex-end"></span>`, [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+  const ta = $('#modalForm textarea[name=tn]');
+  const len = () => { $('#tnLen').textContent = `${ta.value.length}/1000`; };
+  ta.addEventListener('input', len); len(); setTimeout(() => ta.focus(), 50);
+  const { action, form } = await dlg;
+  if (action !== 'ok') return;
+  const text = form.tn.value.trim();
+  if (!text) return toast('กรุณาพิมพ์โน้ต');
+  try {
+    await call('staffNote', n ? { op: 'edit', id: n.id, text } : { op: 'add', patientId: pid, text });
+    toast(n ? 'แก้ไขโน้ตแล้ว' : 'เพิ่มโน้ตแล้ว'); loadTeamNotes(pid);
+  } catch (err) { toast(errMsg(err)); }
 }
 
 async function loadNotes(pid) {
@@ -1868,7 +1959,7 @@ async function deletePatientDialog(p) {
   try { pre = await call('deletePatient', { patientId: p.id, op: 'preview' }); } catch (err) { toast(errMsg(err)); return; }
   const C = pre.counts;
   const rows = [['ค่าที่บันทึก', C.vitals], ['บันทึกอาหาร', C.meals], ['รูปภาพ', C.files], ['นัดหมาย', C.appointments],
-    ['บันทึกทางการพยาบาล', C.nurseNotes], ['ประวัติเซนเซอร์ CGM', C.cgmSensors], ['คำขอลงทะเบียน / การผูก LINE', C.registrations]];
+    ['บันทึกทางการพยาบาล', C.nurseNotes], ['โน้ตทีม', C.staffNotes || 0], ['ประวัติเซนเซอร์ CGM', C.cgmSensors], ['คำขอลงทะเบียน / การผูก LINE', C.registrations]];
   const { action, form } = await modal('ลบคนไข้', `
     <div class="alert-bar critical" style="position:static">ลบแล้วกู้คืนไม่ได้ · ใช้สำหรับลบคนไข้ทดสอบเท่านั้น</div>
     <p><b>${esc(pre.name)}</b> · HN ${esc(pre.hn)}</p>
