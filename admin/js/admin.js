@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261223g';
+} from './gas-firebase.js?v=20261223j';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223g';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223j';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261223g';
+} from './evaluate.js?v=20261223j';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -227,8 +227,9 @@ function watchTables() {
 }
 
 // ---------- modal ----------
-function modal(title, body, buttons = [['ปิด', 'cancel']]) {
+function modal(title, body, buttons = [['ปิด', 'cancel']], opts = {}) {
   const dlg = $('#modal');
+  dlg.classList.toggle('wide', !!opts.wide);
   const form = $('#modalForm');
   form.innerHTML = `<div class="m-head">${esc(title)}</div><div class="m-body">${body}</div>
     <div class="m-foot">${buttons.map(([label, value, cls = '']) => `<button class="btn ${cls}" value="${value}"${value === 'cancel' ? ' formnovalidate' : ''}>${esc(label)}</button>`).join('')}</div>`;
@@ -432,6 +433,29 @@ function memo(key, ttl, fn) {
   MEMO[key] = { p, at: Date.now(), epoch: writeEpoch };
   return p;
 }
+// ---------- ดาว (รายการโปรด) ของเจ้าหน้าที่แต่ละคน ----------
+const favSet = () => new Set(S.staff?.favorites || []);
+const starBtn = (pid) => { const on = favSet().has(pid); return `<button type="button" class="star${on ? ' on' : ''}" data-star="${esc(pid)}" aria-pressed="${on}" title="${on ? 'เอาออกจากรายการโปรด' : 'ติดดาว (รายการโปรด)'}" aria-label="ติดดาว">${on ? '★' : '☆'}</button>`; };
+async function toggleFav(pid, onChange) {
+  const on = !favSet().has(pid);
+  const before = S.staff.favorites || [];
+  S.staff.favorites = on ? [pid, ...before.filter((x) => x !== pid)] : before.filter((x) => x !== pid);
+  const save = () => { try { sessionStorage.setItem(`tm-staff-${S.user.uid}`, JSON.stringify(S.staff)); } catch { /* ignore */ } };
+  save(); onChange?.();
+  try { const r = await call('toggleFavorite', { patientId: pid, on }); S.staff.favorites = r.favorites; save(); }
+  catch (err) { S.staff.favorites = before; save(); onChange?.(); toast(errMsg(err)); }
+}
+// คลิกดาวที่ใดก็ได้: สลับสถานะ ไม่เปิดหน้าคนไข้
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-star]');
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  toggleFav(b.dataset.star, () => {
+    document.querySelectorAll(`[data-star="${CSS.escape(b.dataset.star)}"]`).forEach((x) => { x.outerHTML = starBtn(b.dataset.star); });
+    document.dispatchEvent(new CustomEvent('tm-fav'));
+  });
+}, true);
+
 async function loadDoctors() {
   if (!isNurse()) return;
   S.doctors = await memo('doctors', 300000, async () => {
@@ -1194,6 +1218,7 @@ async function viewPatients() {
   const STALE_DAYS = 3;
   const FILTERS = [
     ['all', 'ทั้งหมด', () => true],
+    ['fav', '★ รายการโปรด', (p) => favSet().has(p.id)],
     ['abn', 'ค่าล่าสุดผิดปกติ', (p) => abn(p.latest?.bp) || abn(p.latest?.glucose)],
     ['stale', `ไม่ได้บันทึกเกิน ${STALE_DAYS} วัน`, (p) => p.status === 'active' && (!p.lastVitalAt || Date.now() - toDate(p.lastVitalAt).getTime() > STALE_DAYS * 86400000)],
     ['active', 'ใช้งาน (ผูก LINE)', (p) => p.status === 'active'],
@@ -1214,15 +1239,19 @@ async function viewPatients() {
       return `<button type="button" data-f="${k}" aria-pressed="${k === fKey}" class="${k === 'abn' && n ? 'warn' : ''}">${esc(l)} <b>${n}</b></button>`;
     }).join('');
     $$('#pFilter [data-f]').forEach((b) => b.addEventListener('click', () => { fKey = b.dataset.f; sessionStorage.setItem('tm-pfilter', fKey); apply(); }));
-    draw(base.filter(f));
+    const fav = favSet();
+    draw(base.filter(f).sort((a, b) => (fav.has(b.id) ? 1 : 0) - (fav.has(a.id) ? 1 : 0)));
   };
+  const onFav = () => { if ($('#pFilter')) apply(); };
+  document.addEventListener('tm-fav', onFav);
+  S.unsubs.push(() => document.removeEventListener('tm-fav', onFav));
   const draw = (list) => {
     $('#count').textContent = `${list.length} คน`;
     $('#pBody').innerHTML = list.map((p) => {
       const bp = p.latest?.bp, g = p.latest?.glucose;
       const nc = noteCount.get(p.id) || 0;
       return `<tr class="click" data-id="${p.id}">
-        <td><div style="font-weight:600">${esc(fullName(p))}${nc ? ` <span class="note-ic" title="มีโน้ตทีม ${nc} รายการ">📝 ${nc}</span>` : ''}</div><div class="muted small">HN ${esc(p.hn)}</div></td>
+        <td><div style="font-weight:600;display:flex;align-items:center;gap:4px">${starBtn(p.id)}${esc(fullName(p))}${nc ? ` <span class="note-ic" title="มีโน้ตทีม ${nc} รายการ">📝 ${nc}</span>` : ''}</div><div class="muted small" style="padding-left:30px">HN ${esc(p.hn)}</div></td>
         <td>${(p.programs || []).map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x] || x)}</span>`).join(' ')}</td>
         <td>${bp ? `<span class="tag ${bp.level}">${bp.values.sys}/${bp.values.dia} <small>mmHg</small></span>` : '<span class="muted">–</span>'}</td>
         <td>${g ? `<span class="tag ${g.level}">${g.values.mgdl} <small>mg/dL</small></span>` : '<span class="muted">–</span>'}</td>
@@ -1312,7 +1341,7 @@ async function viewPatient(pid) {
 
   $('#main').innerHTML = `
     <div class="page-head">
-      <div style="display:flex;gap:14px;align-items:flex-start"><img id="pAvatar" alt="" hidden style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none"><div><h1>${esc(fullName(p))}</h1>
+      <div style="display:flex;gap:14px;align-items:flex-start"><img id="pAvatar" alt="" hidden style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none"><div><h1 style="display:flex;align-items:center;gap:6px">${starBtn(p.id)}${esc(fullName(p))}</h1>
         <span class="sub">${p.lang && p.lang !== 'th' ? `<b>ใช้แอปภาษา${esc(LANG_TEXT[p.lang] || p.lang)}</b> · ` : ''}HN ${esc(p.hn)} · ${esc(fmtBirth(p.birthDate))}${p.gender ? ` · ${esc(GENDER_TEXT[p.gender] || '')}` : ''} · โทร ${esc(p.phone || '–')} ${p.heightCm ? `· สูง ${p.heightCm} cm` : ''}</span>
         <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${p.source === 'staff' && p.status !== 'active' ? '' : metrics.map((x) => `<span class="tag blue">${esc(METRIC_TEXT[x])}</span>`).join('')}
           ${(p.programs || []).filter((x) => x === 'food' || x === 'cgm').map((x) => `<span class="tag blue">${esc(PROGRAM_TEXT[x])}</span>`).join('')}
@@ -1331,7 +1360,9 @@ async function viewPatient(pid) {
     <section class="panel no-print tnotes" id="tnPanel"><div class="panel-head"><h2>📝 โน้ตทีม <span class="muted small" style="font-weight:400">เจ้าหน้าที่เท่านั้น · คนไข้ไม่เห็น</span></h2>
       <span style="display:flex;gap:10px;align-items:center"><span class="muted small" id="tnCount"></span><button class="btn btn-sm btn-primary" id="tnAdd">+ เพิ่มโน้ต</button></span></div>
       <div class="panel-body"><div class="tn-list" id="tnList"><span class="muted small">กำลังโหลด…</span></div></div></section>
-    <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<button data-days="${d}" aria-pressed="${d === 30}">${d} วัน</button>`).join('')}</div>
+    <div class="range-bar no-print"><div class="seg" role="group" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<button data-days="${d}" aria-pressed="${d === 30}">${d} วัน</button>`).join('')}<button data-days="custom" aria-pressed="false">เลือกช่วงวันที่</button></div>
+      <div class="range-pick" id="rangePick" hidden><span class="small">ตั้งแต่</span>${thaiDateHtml('rFrom', dateInput(new Date(Date.now() - 29 * 86400000)))}<span class="small">ถึง</span>${thaiDateHtml('rTo', dateInput(new Date()))}<button class="btn btn-primary btn-sm" id="rangeGo">ดูข้อมูล</button></div>
+      <span class="muted small" id="rangeLabel"></span></div>
     <div id="vDetail" class="no-print" aria-live="polite"></div>
     ${panel('bp', 'ความดันโลหิต <span class="unit">mmHg</span>')}
     ${panel('pulse', 'ชีพจร <span class="unit">ครั้ง/นาที</span>')}
@@ -1390,9 +1421,21 @@ async function viewPatient(pid) {
   });
   $$('[data-days]').forEach((b) => b.addEventListener('click', () => {
     $$('[data-days]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    const custom = b.dataset.days === 'custom';
+    $('#rangePick').hidden = !custom;
+    if (custom) { $$('#rangePick .thdate').forEach((x) => syncThaiDate(x.querySelector('select'))); return; }
     days = Number(b.dataset.days);
     loadPatientData(p, days);
   }));
+  $('#rangeGo').addEventListener('click', () => {
+    const f = $('#rangePick input[name=rFrom]').value; const tt = $('#rangePick input[name=rTo]').value;
+    if (!f || !tt) return toast('กรอกวันที่ให้ครบทั้ง 2 ช่อง');
+    const from = startOfDay(new Date(f + 'T00:00:00')); const to = startOfDay(new Date(tt + 'T00:00:00'));
+    if (from > to) return toast('วันเริ่มต้องไม่หลังวันสิ้นสุด');
+    if ((to - from) / 86400000 > 366) return toast('เลือกได้ไม่เกิน 1 ปี');
+    days = { from: from.getTime(), to: to.getTime() + 86400000 - 1 };
+    loadPatientData(p, days);
+  });
 
   loadPatientData(p, days);
   loadNotes(pid);
@@ -1412,13 +1455,17 @@ function pulseLevel(v, t) {
 }
 
 async function loadPatientData(p, days) {
-  const end = Date.now();
-  const start = startOfDay(new Date(end - (days - 1) * 86400000)).getTime();
+  // days: จำนวนวันย้อนหลัง หรือ { from, to } (มิลลิวินาที) เมื่อเลือกช่วงวันที่เอง
+  const custom = typeof days === 'object';
+  const end = custom ? Math.min(days.to, Date.now()) : Date.now();
+  const start = custom ? days.from : startOfDay(new Date(end - (days - 1) * 86400000)).getTime();
+  const lbl = $('#rangeLabel');
+  if (lbl) lbl.textContent = `แสดงข้อมูล ${fmtDate(new Date(start))} – ${fmtDate(new Date(end))}`;
   const t = mergeThresholds(p.thresholds);
   let vitals = [];
   try {
     const snap = await getDocs(query(collection(db, 'vitals'), where('patientId', '==', p.id),
-      where('takenAt', '>=', Timestamp.fromMillis(start)), orderBy('takenAt', 'desc'), limit(1500)));
+      where('takenAt', '>=', Timestamp.fromMillis(start)), where('takenAt', '<=', Timestamp.fromMillis(end)), orderBy('takenAt', 'desc'), limit(1500)));
     vitals = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   } catch (err) { console.error(err); toast('โหลดข้อมูลไม่สำเร็จ'); return; }
   const byId = new Map(vitals.map((v) => [v.id, v]));
@@ -1510,7 +1557,7 @@ async function loadPatientData(p, days) {
     <tr class="gsum-head"><td colspan="${cols.length + 2}">สรุปช่วงที่เลือก (${glu.length} ครั้ง)</td></tr>${sumRows}</tbody></table>` : '<div class="empty">ไม่มีข้อมูลน้ำตาลในช่วงนี้</div>';
 
   if ((p.programs || []).includes('food')) {
-    loadMealTable(p, start, glu, t).then((mealDays) => {
+    loadMealTable(p, start, glu, t, end).then((mealDays) => {
       const latestDay = [mealDays[0], rows[0]?.date].filter(Boolean).sort((a, b) => b - a)[0] || startOfDay();
       loadMeals(p, latestDay, glu);
       $$('tr[data-day]').forEach((tr) => tr.addEventListener('click', () => loadMeals(p, new Date(Number(tr.dataset.day)), glu)));
@@ -1746,12 +1793,12 @@ async function importBatchesDialog(p, done) {
 }
 
 // ตารางอาหารรายวัน (ข้อความ) วันละ 1 แถว: เวลา + คำบรรยาย + น้ำตาลก่อน→หลังมื้อนั้น
-async function loadMealTable(p, start, glu, t) {
+async function loadMealTable(p, start, glu, t, end = Date.now()) {
   const box = $('#mTable');
   let meals = [];
   try {
     const snap = await getDocs(query(collection(db, 'meals'), where('patientId', '==', p.id),
-      where('eatenAt', '>=', Timestamp.fromMillis(start)), orderBy('eatenAt', 'desc'), limit(500)));
+      where('eatenAt', '>=', Timestamp.fromMillis(start)), where('eatenAt', '<=', Timestamp.fromMillis(end)), orderBy('eatenAt', 'desc'), limit(500)));
     meals = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   } catch (err) { console.error(err); if (box) box.innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; return []; }
   const days = new Map();
@@ -1882,25 +1929,27 @@ async function editPatient(p) {
       <label class="field">ยูนิต<input name="rxUnits" inputmode="numeric" maxlength="3" value="${esc(r.units ?? '')}"></label>
       <div class="field">เวลาที่ฉีด<div class="checks">${INSULIN_SLOTS.map((x) => `<label><input type="checkbox" name="rxSlot${i}" value="${x.id}" ${(r.slots || []).includes(x.id) ? 'checked' : ''}>${esc(x.label)}</label>`).join('')}</div></div>
       <input type="hidden" name="rxId" value="${esc(r.id || '')}"><button type="button" class="btn btn-sm" data-delrow>ลบยานี้</button></div>`;
-  const dlg = modal(`แก้ไขข้อมูล ${fullName(p)}`, `
+  const dlg = modal(`แก้ไขข้อมูล ${fullName(p)}`, `<div class="edit2">
+    <div class="ecol"><div class="esec">ข้อมูลคนไข้</div>
     <div class="grid2"><label class="field">ชื่อ<input name="firstName" maxlength="80" required value="${esc(p.firstName || '')}"></label>
       <label class="field">นามสกุล<input name="lastName" maxlength="80" required value="${esc(p.lastName || '')}"></label></div>
     <div class="grid2"><label class="field">วันเกิด${thaiDateHtml('birthDate', p.birthDate)}</label>
       <label class="field">เพศ<select name="gender"><option value="">–</option>${Object.entries(GENDER_TEXT).filter(([k]) => k !== 'other' || p.gender === 'other').map(([k, l]) => `<option value="${k}" ${p.gender === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
-    <div class="field">ค่าที่ให้คนไข้บันทึก${metricChecksHtml(metrics, (p.programs || []).includes('food'))}</div>
-    <div class="field">โปรแกรม${programChecksHtml(p.programs || [])}</div>
-    <div class="field">ยาอินซูลินที่แพทย์สั่ง <span class="muted small">(คนไข้เลือกจากรายการนี้ ถ้าฉีดไม่ตรง ระบบแจ้งพยาบาลทุกครั้ง)</span></div>
-    <div id="rxRows">${(p.insulin || []).map((r, i) => rxRow(r, i)).join('')}</div>
-    <button type="button" class="btn btn-sm" id="addRx" style="align-self:flex-start">+ เพิ่มยาอินซูลิน</button>
     <div class="grid2"><label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" value="${esc(p.heightCm || '')}"></label>
       <label class="field">เบอร์โทร<input name="phone" value="${esc(p.phone || '')}"></label></div>
     <div class="field">แพทย์ผู้ดูแล${canRemove ? '' : ' <span class="muted small">(เพิ่มได้ เอาออกได้เฉพาะผู้ดูแลระบบ)</span>'}${doctorPickerHtml([...team], canRemove ? [] : [...team])}</div>
-    <div data-cgm style="display:flex;flex-direction:column;gap:14px">
-    <div class="field">CGM (ข้อมูลอยู่ในระบบ LinX)</div>
+    <div data-cgm style="display:flex;flex-direction:column;gap:10px">
+    <div class="esec">CGM <span class="muted small" style="font-weight:400">(ข้อมูลอยู่ในระบบ LinX)</span></div>
     <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url" value="${esc(cgm.linxUrl || '')}"></label>
     <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${esc(cgm.enrolledAt || '')}"></label>
-      <label class="field">สถานะ<select name="cgmActive"><option value="true" ${cgm.active !== false ? 'selected' : ''}>กำลังติดตาม</option><option value="false" ${cgm.active === false ? 'selected' : ''}>หยุดติดตาม</option></select></label></div></div>`,
-  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+      <label class="field">สถานะ<select name="cgmActive"><option value="true" ${cgm.active !== false ? 'selected' : ''}>กำลังติดตาม</option><option value="false" ${cgm.active === false ? 'selected' : ''}>หยุดติดตาม</option></select></label></div></div></div>
+    <div class="ecol"><div class="esec">การติดตาม</div>
+    <div class="field">ค่าที่ให้คนไข้บันทึก<div class="checks3">${metricChecksHtml(metrics, (p.programs || []).includes('food'))}</div></div>
+    <div class="field">โปรแกรม${programChecksHtml(p.programs || [])}</div>
+    <div class="field">ยาอินซูลินที่แพทย์สั่ง <span class="muted small" style="font-weight:400">(คนไข้เลือกจากรายการนี้ ถ้าฉีดไม่ตรง ระบบแจ้งพยาบาลทุกครั้ง)</span></div>
+    <div id="rxRows">${(p.insulin || []).map((r, i) => rxRow(r, i)).join('')}</div>
+    <button type="button" class="btn btn-sm" id="addRx" style="align-self:flex-start">+ เพิ่มยาอินซูลิน</button></div></div>`,
+  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']], { wide: true });
   bindCgmFields($('#modalForm'));
   let rowN = (p.insulin || []).length;
   const bindDel = () => $$('[data-delrow]').forEach((b) => { b.onclick = () => b.closest('[data-row]').remove(); });

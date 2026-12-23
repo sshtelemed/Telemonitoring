@@ -7,14 +7,14 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
   getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth, cachedDocs, peekCached, editCached,
-} from './gas-firebase.js?v=20261223g';
+} from './gas-firebase.js?v=20261223j';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261223g';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261223j';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261223g';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261223g';
+} from './evaluate.js?v=20261223j';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261223j';
 initI18n();
 
 const APP_NAME = 'Telemonitoring';
@@ -495,7 +495,8 @@ async function runOcr(file, kind) {
   overlay.innerHTML = '<div class="overlay-card"><span class="spinner"></span><b>กำลังอ่านตัวเลขจากรูป…</b><span class="muted">ใช้เวลาประมาณ 3–10 วินาที</span></div>';
   document.body.appendChild(overlay);
   try {
-    const blob = await compressImage(file, 1024, [0.8, 0.65, 0.5], 700 * 1024);
+    // รูปสำหรับอ่านตัวเลข: 800px พอสำหรับตัวเลขบนหน้าจอเครื่องวัด ไฟล์เล็กลงหลายเท่า ส่งเร็วขึ้น
+    const blob = await compressImage(file, 800, [0.72, 0.6, 0.5], 300 * 1024);
     const dataUrl = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
     const r = await callFn('ocrReading', { kind: kind === 'auto' ? '' : kind, b64: String(dataUrl).split(',')[1] });
     const target = kind === 'auto' ? r.kind : kind;

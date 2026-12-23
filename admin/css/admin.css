@@ -341,3 +341,28 @@ tr.sel td { background: #EEF5FE !important; }
 .gsum td:first-child { font-weight: 600; color: #1F63B8; }
 .gsum:last-child td { color: #6B7280; font-size: 12px; }
 @media print { .gsum td, .gsum-head td { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+
+/* หน้าต่างกว้าง (แก้ไขข้อมูลคนไข้): 2 คอลัมน์ อยู่ในจอเดียว ไม่ต้องเลื่อน */
+dialog.wide { width: min(1080px, 96vw); }
+dialog.wide .m-body { max-height: calc(100vh - 150px); }
+.edit2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 28px; align-items: start; }
+.ecol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.esec { font-size: 13px; font-weight: 700; color: var(--primary-dark); padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.checks3 .checks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
+@media screen and (max-width: 760px) { .edit2 { grid-template-columns: 1fr; } dialog.wide { width: 100vw; } dialog.wide .m-body { max-height: none; } }
+
+/* ดาวรายการโปรด */
+.star { flex: none; width: 26px; height: 26px; border: none; background: none; border-radius: 6px; cursor: pointer; font-size: 18px; line-height: 1; color: #C7CDD6; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.star:hover { color: #F2B01E; background: #FFF8E1; }
+.star.on { color: #F2B01E; }
+h1 .star { width: 32px; height: 32px; font-size: 24px; }
+@media print { .star { display: none; } }
+
+/* เลือกช่วงวันที่เอง */
+.range-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.range-bar .seg { margin: 0; }
+.range-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.range-pick[hidden] { display: none; }
+.range-pick .thdate { grid-template-columns: 64px 84px 78px; }
+.range-pick .thdate select, .range-pick .thdate input { min-height: 34px; padding-top: 4px; padding-bottom: 4px; }
+.range-pick .thdate-msg { display: none; }
