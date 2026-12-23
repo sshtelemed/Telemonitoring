@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261223b';
+} from './gas-firebase.js?v=20261223c';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223b';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261223c';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261223b';
+} from './evaluate.js?v=20261223c';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -105,6 +105,14 @@ function readMetricChecks(form) {
 }
 function programChecksHtml(selected = []) {
   return `<div class="checks">${Object.entries(PROGRAM_PICK).map(([k, l]) => `<label><input type="checkbox" name="prog" value="${k}" ${selected.includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`;
+}
+// ช่องข้อมูล CGM (ลิงก์ LinX, วันที่ลงทะเบียน, สถานะ) แสดงเฉพาะเมื่อติ๊กโปรแกรม CGM
+function bindCgmFields(form) {
+  const box = $('[data-cgm]', form);
+  const cb = $('input[name="prog"][value="cgm"]', form);
+  if (!box || !cb) return;
+  const sync = () => { box.style.display = cb.checked ? '' : 'none'; };
+  cb.addEventListener('change', sync); sync();
 }
 function readPrograms(form, food) {
   const p = $$('input[name="prog"]:checked', form).map((x) => x.value).filter((x) => x !== 'food');
@@ -1139,17 +1147,20 @@ async function createPatientDialog() {
       <label class="field">นามสกุล<input name="lastName" maxlength="80" required></label></div>
     <div class="grid2"><label class="field">วันเกิด${thaiDateHtml('birthDate')}</label>
       <label class="field">เพศ<select name="gender"><option value="">ไม่ระบุ</option><option value="male">ชาย</option><option value="female">หญิง</option></select></label></div>
-    <div class="field">โปรแกรม${programChecksHtml(['cgm'])}</div>
-    <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url"></label>
-    <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
-      <label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" maxlength="3"></label></div>
+    <div class="grid2"><label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" maxlength="3"></label><span></span></div>
+    <div class="field">โปรแกรม${programChecksHtml([])}</div>
+    <div data-cgm style="display:flex;flex-direction:column;gap:14px">
+      <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url"></label>
+      <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${new Date().toISOString().slice(0, 10)}"></label><span></span></div></div>
     <div class="field">แพทย์ผู้ดูแล${doctorPickerHtml()}</div>`,
   [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
   bindDoctorPicker($('#modalForm'));
+  bindCgmFields($('#modalForm'));
   const { action, form } = await dlg;
   if (action !== 'ok') return;
   const programs = readPrograms(form, false);
-  const linx = form.linx.value.trim();
+  const isCgm = programs.includes('cgm');
+  const linx = isCgm ? form.linx.value.trim() : '';
   if (!form.hn.value.trim() || !form.firstName.value.trim() || !form.lastName.value.trim()) return toast('กรุณาใส่ HN ชื่อ และนามสกุล');
   if (!programs.length) return toast('เลือกโปรแกรมอย่างน้อย 1 อย่าง');
   if (linx && !/^https:\/\/.{1,500}$/.test(linx)) return toast('ลิงก์ LinX ต้องขึ้นต้นด้วย https://');
@@ -1157,7 +1168,7 @@ async function createPatientDialog() {
     const r = await call('createPatient', {
       patient: { hn: form.hn.value.trim(), firstName: form.firstName.value.trim(), lastName: form.lastName.value.trim(), phone: form.phone.value.trim(),
         birthDate: form.birthDate.value, gender: form.gender.value, heightCm: Number(form.height.value) || null },
-      programs, metrics: [], careTeam: readDoctors(form), cgm: { linxUrl: linx, enrolledAt: form.cgmDate.value },
+      programs, metrics: [], careTeam: readDoctors(form), ...(isCgm ? { cgm: { linxUrl: linx, enrolledAt: form.cgmDate.value } } : {}),
     });
     toast('ลงทะเบียนคนไข้แล้ว');
     location.hash = `#/patient/${r.patientId}`;
@@ -1757,11 +1768,13 @@ async function editPatient(p) {
     <div class="grid2"><label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" value="${esc(p.heightCm || '')}"></label>
       <label class="field">เบอร์โทร<input name="phone" value="${esc(p.phone || '')}"></label></div>
     <div class="field">แพทย์ผู้ดูแล${canRemove ? '' : ' <span class="muted small">(เพิ่มได้ เอาออกได้เฉพาะผู้ดูแลระบบ)</span>'}${doctorPickerHtml([...team], canRemove ? [] : [...team])}</div>
+    <div data-cgm style="display:flex;flex-direction:column;gap:14px">
     <div class="field">CGM (ข้อมูลอยู่ในระบบ LinX)</div>
     <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url" value="${esc(cgm.linxUrl || '')}"></label>
     <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${esc(cgm.enrolledAt || '')}"></label>
-      <label class="field">สถานะ<select name="cgmActive"><option value="true" ${cgm.active !== false ? 'selected' : ''}>กำลังติดตาม</option><option value="false" ${cgm.active === false ? 'selected' : ''}>หยุดติดตาม</option></select></label></div>`,
+      <label class="field">สถานะ<select name="cgmActive"><option value="true" ${cgm.active !== false ? 'selected' : ''}>กำลังติดตาม</option><option value="false" ${cgm.active === false ? 'selected' : ''}>หยุดติดตาม</option></select></label></div></div>`,
   [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+  bindCgmFields($('#modalForm'));
   let rowN = (p.insulin || []).length;
   const bindDel = () => $$('[data-delrow]').forEach((b) => { b.onclick = () => b.closest('[data-row]').remove(); });
   bindDel();
