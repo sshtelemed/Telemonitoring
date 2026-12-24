@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261224d';
+} from './gas-firebase.js?v=20261224e';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261224d';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261224e';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261224d';
+} from './evaluate.js?v=20261224e';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -392,9 +392,21 @@ function shell(active, inner) {
   }
 }
 
+// ตรวจว่าเซิร์ฟเวอร์ (Apps Script) เป็นเวอร์ชันที่หน้าเว็บนี้ต้องใช้หรือยัง ถ้าเก่า: ขึ้นแถบเตือนให้ Deploy ใหม่
+const NEED_SERVER = '20261224e';
+let SERVER_CHECKED = null;
+function checkServer() {
+  if (!SERVER_CHECKED) SERVER_CHECKED = call('version', {}).then((r) => r.version || '', () => '');
+  SERVER_CHECKED.then((v) => {
+    if (v >= NEED_SERVER || !$('#main') || $('#srvWarn')) return;
+    $('#main').insertAdjacentHTML('beforebegin', `<div id="srvWarn" class="srv-warn" role="alert"><b>เซิร์ฟเวอร์ (Apps Script) ยังเป็นเวอร์ชันเก่า</b> ${v ? `(${esc(v)})` : ''} — บางเมนูจะใช้ไม่ได้ เช่น ดาว โน้ต ยอดขาย การอ่านรูป
+      <span>วิธีแก้: วาง Code.gs และ Evaluate.gs ใหม่ใน Apps Script → Deploy → Manage deployments → ✏️ → Version: <b>New version</b> → Deploy</span></div>`);
+  });
+}
 function route() {
   clearSubs();
   if (!S.user || !S.role) return;
+  setTimeout(checkServer, 0);
   const [, page, id] = (location.hash || '').split('/');
   const def = isNurse() ? 'dashboard' : 'patients';
   switch (page) {
@@ -463,42 +475,40 @@ const productOptions = (list, kind, sel) => Object.entries(SALE_CATS).filter(([,
   return ps.length ? `<optgroup label="${esc(label)}">${ps.map((p) => `<option value="${esc(p.id)}" data-price="${p.price}" ${sel === p.id ? 'selected' : ''}>${esc(p.name)}${p.price ? ` · ${baht(p.price)} บาท` : ''}</option>`).join('')}</optgroup>` : '';
 }).join('');
 
-/** มาตามนัด: บันทึกสถานะ + (ถ้ามี) ค่าบริการเป็นยอด Indirect */
+/** มาตามนัด: บันทึกสถานะ + (ถ้ามี) ค่าบริการเป็นยอด Indirect — พิมพ์ยอดที่ดูจากระบบโรงพยาบาลได้เลย ไม่ต้องตั้งราคาไว้ก่อน */
 async function markAttended(a) {
-  let products = [];
-  try { products = await loadProducts(); } catch { /* บันทึกสถานะได้แม้โหลดสินค้าไม่ได้ */ }
-  const svc = products.filter((p) => SALE_CATS[p.category]?.[1] === 'indirect' && p.active !== false);
-  const first = svc[0];
   const dlg = modal(`มาตามนัด · ${fmtDT(toDate(a.startAt))}`, `
-    <p class="small" style="margin:0">บันทึกค่าบริการของนัดนี้ เก็บเป็นยอด <b>Indirect</b> (ไม่มีค่าบริการ กด "ไม่มีค่าบริการ")</p>
-    ${svc.length ? `<div class="grid2"><label class="field">รายการ<select name="pid">${productOptions(products, 'indirect', first?.id)}</select></label>
-      <label class="field">ค่าบริการ (บาท)<input name="amount" inputmode="decimal" value="${first?.price || ''}" placeholder="0"></label></div>
-    <label class="field">หมายเหตุ (ไม่บังคับ)<input name="note" maxlength="200"></label>` : '<p class="muted small">ยังไม่มีรายการค่าบริการ ผู้ดูแลระบบเพิ่มได้ที่หน้า "ยอดขาย" → ตั้งค่าสินค้า</p>'}`,
-  [['ยกเลิก', 'cancel'], ['ไม่มีค่าบริการ', 'skip'], ...(svc.length ? [['บันทึก', 'ok', 'btn-primary']] : [])]);
-  const f0 = $('#modalForm');
-  f0.pid?.addEventListener('change', () => { const o = f0.pid.selectedOptions[0]; if (o) f0.amount.value = o.dataset.price || ''; });
+    <p class="small" style="margin:0">ใส่ค่าบริการของนัดนี้ (ดูยอดจากระบบโรงพยาบาล) เก็บเป็นยอด <b>Indirect</b> · ถ้าไม่มีค่าบริการ กด "ไม่มีค่าบริการ"</p>
+    <div class="grid2"><label class="field">ค่าบริการ (บาท)<input name="amount" inputmode="decimal" placeholder="เช่น 1250" autocomplete="off"></label>
+      <label class="field">หมายเหตุ (ไม่บังคับ)<input name="note" maxlength="200" placeholder="เช่น ค่าแพทย์ + ค่ายา"></label></div>
+    <p class="muted small" style="margin:0">ยังไม่ทราบยอด? กด "ไม่มีค่าบริการ" ก่อนได้ แล้วเพิ่มทีหลังที่เมนู ยอดขาย → + บันทึกการขาย</p>`,
+  [['ยกเลิก', 'cancel'], ['ไม่มีค่าบริการ', 'skip'], ['บันทึก', 'ok', 'btn-primary']]);
+  setTimeout(() => $('#modalForm input[name=amount]')?.focus(), 50);
   const { action, form } = await dlg;
   if (action !== 'ok' && action !== 'skip') return false;
   let amount = 0;
   if (action === 'ok') {
-    amount = Number(String(form.amount.value).replace(/,/g, ''));
+    amount = Number(String(form.amount.value).replace(/[,\s]/g, ''));
     if (!(amount > 0)) { toast('ใส่ค่าบริการมากกว่า 0 หรือกด "ไม่มีค่าบริการ"'); return false; }
   }
   try {
     await updateDoc(doc(db, 'appointments', a.id), { status: 'attended' });
-    if (action === 'ok') {
-      await call('sale', { op: 'add', at: toDate(a.startAt).getTime(), patientId: a.patientId, apptId: a.id, items: [{ productId: form.pid.value, qty: 1, price: amount }], note: form.note.value });
-      toast(`บันทึก "มา" และค่าบริการ ${baht(amount)} บาทแล้ว`);
-    } else toast('บันทึก "มา" แล้ว');
-    return true;
-  } catch (err) { toast(errMsg(err)); return true; }
+  } catch (err) { toast(errMsg(err)); return false; }
+  if (action !== 'ok') { toast('บันทึก "มา" แล้ว'); return true; }
+  try {
+    await call('sale', { op: 'add', at: toDate(a.startAt).getTime(), patientId: a.patientId, apptId: a.id,
+      items: [{ category: 'service', name: `ค่าบริการตามนัด · ${APPT_TYPES[a.type] || ''}`.replace(/ · $/, ''), qty: 1, price: amount }], note: form.note.value });
+    toast(`บันทึก "มา" และค่าบริการ ${baht(amount)} บาทแล้ว`);
+  } catch (err) { toast(`บันทึก "มา" แล้ว แต่บันทึกค่าบริการไม่สำเร็จ: ${errMsg(err)}`, 6000); }
+  return true;
 }
 
 /** บันทึกการขาย (Direct หรือ Indirect) ผู้ซื้อเลือกคนไข้ในระบบหรือพิมพ์เองก็ได้ */
 async function saleDialog({ patient = null, sensorId = '', presetCat = '' } = {}) {
-  const [products, plist] = await Promise.all([loadProducts(), patient ? Promise.resolve([patient]) : loadPatients()]);
+  const [products, plist] = await Promise.all([loadProducts().catch((err) => { toast(errMsg(err)); return []; }), patient ? Promise.resolve([patient]) : loadPatients()]);
   const pre = presetCat ? products.find((p) => p.category === presetCat && p.active !== false) : null;
-  const row = (sel) => `<div class="sale-row"><select name="pid">${productOptions(products, '', sel)}</select>
+  const typed = `<optgroup label="พิมพ์ยอดเอง (ไม่มีในรายการ)">${Object.entries(SALE_CATS).map(([k, [l, kind]]) => `<option value="cat:${k}">${esc(l)} · ${KIND_TEXT[kind]}</option>`).join('')}</optgroup>`;
+  const row = (sel) => `<div class="sale-row"><select name="pid">${productOptions(products, '', sel)}${typed}</select>
     <input name="qty" inputmode="numeric" value="1" aria-label="จำนวน"><input name="price" inputmode="decimal" aria-label="ราคาต่อหน่วย" placeholder="ราคา"><span class="sale-amt">0</span>
     <button type="button" class="icon-btn" data-rm aria-label="ลบรายการ">✕</button></div>`;
   const dlg = modal(patient ? `บันทึกการขาย · ${fullName(patient)}` : 'บันทึกการขาย', `
@@ -531,7 +541,11 @@ async function saleDialog({ patient = null, sensorId = '', presetCat = '' } = {}
   $('#addRow').addEventListener('click', () => { $('#saleRows').insertAdjacentHTML('beforeend', row()); bindRow($('#saleRows').lastElementChild); });
   const { action, form } = await dlg;
   if (action !== 'ok') return false;
-  const items = $$('.sale-row', form).map((r) => ({ productId: r.querySelector('[name=pid]').value, qty: Number(r.querySelector('[name=qty]').value), price: Number(String(r.querySelector('[name=price]').value).replace(/,/g, '')) }));
+  const items = $$('.sale-row', form).map((r) => {
+    const v = r.querySelector('[name=pid]').value;
+    const base = v.startsWith('cat:') ? { category: v.slice(4) } : { productId: v };
+    return { ...base, qty: Number(r.querySelector('[name=qty]').value), price: Number(String(r.querySelector('[name=price]').value).replace(/,/g, '')) };
+  });
   if (items.some((i) => !(i.qty >= 1) || !(i.price >= 0) || Number.isNaN(i.price))) { toast('ตรวจจำนวนและราคาให้ถูกต้อง'); return false; }
   const dIso = form.saleDate.value;
   if (!dIso) { toast('กรุณาใส่วันที่'); return false; }
@@ -655,7 +669,7 @@ let CGM_FILTER = 'all';
 async function viewCgm() {
   shell('cgm', `
     <div class="page-head"><div><h1>CGM</h1><span class="sub">ภาพรวมคนไข้ CGM · ข้อมูลค่าน้ำตาลอยู่ในระบบ LinX</span></div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="muted small" id="rdInfo"></span>${S.role === 'admin' ? '<button class="btn btn-sm" id="rdSet">ตั้งวันส่งผล</button>' : ''}</div></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="muted small" id="rdInfo"></span>${S.role === 'admin' ? '<button class="btn btn-sm" id="rdSet">ตั้งวันส่งผล</button>' : ''}<button class="btn btn-primary" id="addCgm">+ เพิ่มคนไข้ CGM</button></div></div>
     <section class="tiles" id="cgmKpi"><div class="tile t-blue"><span class="label">คนไข้ CGM</span><span class="num" id="c1">–</span></div>
       <div class="tile t-green"><span class="label">กำลังติดเซนเซอร์</span><span class="num" id="c2">–</span></div>
       <div class="tile t-orange"><span class="label">ครบรอบภายใน 3 วัน</span><span class="num" id="c3">–</span></div>
@@ -664,6 +678,7 @@ async function viewCgm() {
       <div class="tile t-green"><span class="label">ยอดขาย CGM เดือนนี้</span><span class="num" id="c6">–</span></div></section>
     <div class="fchips" id="cgmF"></div>
     <section class="panel"><div class="table-wrap" id="cgmTable"><div class="empty">กำลังโหลด…</div></div></section>`);
+  $('#addCgm').addEventListener('click', () => createPatientDialog(['cgm']));
   let reportDays = 3;
   const [pats, sensSnap, salesSnap, cfg] = await Promise.all([
     loadPatients(), getDocs(collection(db, 'cgmSensors')),
@@ -712,7 +727,8 @@ async function viewCgm() {
           <td>${!c ? '–' : c.reportSentAt ? `<span class="tag normal">ส่งแล้ว ${esc(thaiDate(c.reportSentAt))}</span>` : c.expiresAt <= today || c.status !== 'active' ? `<button class="btn btn-sm btn-primary" data-sent="${esc(c.id)}">ส่งผลแล้ว</button>` : '<span class="muted small">รอเซนเซอร์หมด</span>'}${r.pending > 1 ? `<div class="small" style="color:#B3302D">ค้างส่ง ${r.pending} รอบ</div>` : ''}</td>
           <td style="text-align:right">${r.amt ? `${baht(r.amt)}` : '<span class="muted">–</span>'}</td>
           <td class="no-print" style="text-align:right"><button class="btn btn-sm" data-sell="${esc(r.p.id)}">+ ขายเซนเซอร์</button></td></tr>`;
-      }).join('')}</tbody></table>` : '<div class="empty">ไม่มีคนไข้ในกลุ่มนี้</div>';
+      }).join('')}</tbody></table>` : (rows.length ? '<div class="empty">ไม่มีคนไข้ในกลุ่มนี้</div>'
+      : '<div class="empty">ยังไม่มีคนไข้ CGM · กด <b>+ เพิ่มคนไข้ CGM</b> เพื่อลงทะเบียนคนไข้ใหม่ หรือถ้ามีคนไข้อยู่แล้ว เปิดหน้าคนไข้ → <b>แก้ไขข้อมูล</b> → ติ๊ก <b>CGM (โปรแกรมแยก)</b></div>');
     $$('[data-sent]').forEach((b) => b.addEventListener('click', async () => {
       try { await updateDoc(doc(db, 'cgmSensors', b.dataset.sent), { reportSentAt: today }); toast('บันทึกว่าส่งผลแล้ว'); viewCgm(); } catch (err) { toast(errMsg(err)); }
     }));
@@ -1470,7 +1486,8 @@ async function loadPatientAppts(p) {
 // รายชื่อคนไข้
 // ============================================================
 // ลงทะเบียนคนไข้โดยเจ้าหน้าที่ (เช่น คนไข้ CGM ที่ใช้โปรแกรมแยก ไม่ต้องใช้แอปนี้)
-async function createPatientDialog() {
+async function createPatientDialog(preset = []) {
+  if (!Array.isArray(preset)) preset = [];
   await loadDoctors();
   const dlg = modal('ลงทะเบียนคนไข้ (ไม่ใช้แอป)', `
     <p class="muted small">สำหรับคนไข้ที่ไม่ได้ใช้แอปบันทึกค่า เช่น คนไข้ CGM ที่ใช้โปรแกรมแยก ใช้ติดตามเคส นัดหมาย และบันทึกของพยาบาล ถ้าภายหลังคนไข้สมัครใช้แอปด้วย HN เดียวกัน ระบบจะผูกกับข้อมูลนี้ให้</p>
@@ -1481,7 +1498,7 @@ async function createPatientDialog() {
     <div class="grid2"><label class="field">วันเกิด${thaiDateHtml('birthDate')}</label>
       <label class="field">เพศ<select name="gender"><option value="">ไม่ระบุ</option><option value="male">ชาย</option><option value="female">หญิง</option></select></label></div>
     <div class="grid2"><label class="field">ส่วนสูง (cm)<input name="height" inputmode="numeric" maxlength="3"></label><span></span></div>
-    <div class="field">โปรแกรม${programChecksHtml([])}</div>
+    <div class="field">โปรแกรม${programChecksHtml(preset)}</div>
     <div data-cgm style="display:flex;flex-direction:column;gap:14px">
       <label class="field">ลิงก์หน้าคนไข้ใน LinX (https://…)<input name="linx" type="url"></label>
       <div class="grid2"><label class="field">วันที่ลงทะเบียน CGM<input name="cgmDate" type="date" value="${new Date().toISOString().slice(0, 10)}"></label><span></span></div></div>

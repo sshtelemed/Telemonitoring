@@ -404,3 +404,8 @@ tr.voided td:nth-child(5) { text-decoration: line-through; }
   .prod-head { display: none; }
   .prod-row { grid-template-columns: 1fr 1fr; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 }
+
+/* แถบเตือนเซิร์ฟเวอร์เวอร์ชันเก่า */
+.srv-warn { background: #FFF6E5; border: 1px solid #F5CF8A; color: #7A4B00; border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; font-size: 13.5px; line-height: 1.5; }
+.srv-warn span { display: block; color: #8A5A10; }
+@media print { .srv-warn { display: none; } }
