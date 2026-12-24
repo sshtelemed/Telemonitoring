@@ -366,3 +366,12 @@ h1 .star { width: 32px; height: 32px; font-size: 24px; }
 .range-pick .thdate { grid-template-columns: 64px 84px 78px; }
 .range-pick .thdate select, .range-pick .thdate input { min-height: 34px; padding-top: 4px; padding-bottom: 4px; }
 .range-pick .thdate-msg { display: none; }
+
+/* นัดครั้งถัดไปในรายชื่อคนไข้ */
+.appt-next { font-size: 13px; color: var(--text-2); white-space: nowrap; }
+.appt-next.soon { color: #1F63B8; font-weight: 600; }
+tr[hidden], section[hidden] { display: none !important; }
+/* กล่องผู้ใช้งานแยกตามบทบาท: คอลัมน์ตรงกันทุกกล่อง */
+[data-sgroup] table { table-layout: fixed; width: 100%; }
+[data-sgroup] th:nth-child(1) { width: 28%; } [data-sgroup] th:nth-child(2) { width: 20%; } [data-sgroup] th:nth-child(3) { width: 16%; } [data-sgroup] th:nth-child(4) { width: 11%; } [data-sgroup] th:nth-child(5) { width: 25%; }
+@media screen and (max-width: 760px) { [data-sgroup] table { table-layout: auto; } }
