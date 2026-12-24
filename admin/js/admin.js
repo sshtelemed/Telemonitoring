@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261224a';
+} from './gas-firebase.js?v=20261224d';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261224a';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261224d';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261224a';
+} from './evaluate.js?v=20261224d';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -343,10 +343,12 @@ const MOBILE_TABS = { dashboard: 'ภาพรวม', registrations: 'อนุ
 
 function shell(active, inner) {
   const items = isNurse()
-    ? [['dashboard', 'ภาพรวม', ICON.dash], ['registrations', 'คำขอลงทะเบียน', ICON.reg], ['patients', 'คนไข้', ICON.people], ['appointments', 'นัดหมาย', ICON.cal]]
+    ? [['dashboard', 'ภาพรวม', ICON.dash], ['registrations', 'คำขอลงทะเบียน', ICON.reg], ['patients', 'คนไข้', ICON.people], ['appointments', 'นัดหมาย', ICON.cal],
+      ['cgm', 'CGM', ic('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 4v2M12 18v2M4 12h2M18 12h2"/>')],
+      ['sales', 'ยอดขาย', ic('<path d="M4 19h16"/><rect x="5" y="11" width="3" height="6" rx="1"/><rect x="10.5" y="7" width="3" height="10" rx="1"/><rect x="16" y="4" width="3" height="13" rx="1"/>')]]
     : [['patients', 'คนไข้ของฉัน', ICON.people], ['appointments', 'นัดหมาย', ICON.cal]];
   if (S.role === 'admin') items.push(['staff', 'ผู้ใช้งานระบบ', ICON.staff]);
-  const tabs = items.filter(([id]) => id !== 'staff');
+  const tabs = items.filter(([id]) => !['staff', 'cgm', 'sales'].includes(id));
   $app.innerHTML = `<div class="shell">
     <header class="mtop">
       <div class="brand"><span class="logo">${ICON.logo}</span><span>${APP_NAME}<small>${HOSP || 'Telemedicine'}</small></span></div>
@@ -402,6 +404,8 @@ function route() {
     case 'patient': return viewPatient(id);
     case 'appointments': return viewAppointments();
     case 'staff': return S.role === 'admin' ? viewStaff() : viewPatients();
+    case 'sales': return isNurse() ? viewSales() : viewPatients();
+    case 'cgm': return isNurse() ? viewCgm() : viewPatients();
     default: location.hash = `#/${def}`;
   }
 }
@@ -433,6 +437,293 @@ function memo(key, ttl, fn) {
   MEMO[key] = { p, at: Date.now(), epoch: writeEpoch };
   return p;
 }
+// ============================================================
+// ยอดขาย: Direct (ขายสินค้า: เซนเซอร์ CGM เครื่องวัด เข็ม Strip) · Indirect (ค่าบริการตามนัด)
+// เห็นได้เฉพาะผู้ดูแลระบบและพยาบาล
+// ============================================================
+const SALE_CATS = {
+  cgm_sensor: ['เซนเซอร์ CGM', 'direct'], bp_device: ['เครื่องวัดความดัน', 'direct'], glucometer: ['เครื่องเจาะน้ำตาล', 'direct'],
+  needle: ['เข็มเจาะ', 'direct'], strip: ['แผ่นตรวจน้ำตาล (Strip)', 'direct'], other_direct: ['สินค้าอื่น', 'direct'],
+  service: ['ค่าบริการตามนัด', 'indirect'], other_indirect: ['บริการอื่น', 'indirect'],
+};
+const KIND_TEXT = { direct: 'Direct', indirect: 'Indirect', mixed: 'Direct+Indirect' };
+const baht = (n) => `${Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 })}`;
+const TH_MONTH_FULL = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+const monthLabel = (y, m) => `${TH_MONTH_FULL[m]} ${y + 543}`;
+
+async function loadProducts(force = false) {
+  return memo('products', force ? 0 : 300000, async () => {
+    let snap = await getDocs(collection(db, 'products'));
+    if (!snap.docs.length) { await call('products', { op: 'seed' }); snap = await getDocs(collection(db, 'products')); }
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  });
+}
+const productOptions = (list, kind, sel) => Object.entries(SALE_CATS).filter(([, [, k]]) => !kind || k === kind).map(([cat, [label]]) => {
+  const ps = list.filter((p) => p.category === cat && p.active !== false);
+  return ps.length ? `<optgroup label="${esc(label)}">${ps.map((p) => `<option value="${esc(p.id)}" data-price="${p.price}" ${sel === p.id ? 'selected' : ''}>${esc(p.name)}${p.price ? ` · ${baht(p.price)} บาท` : ''}</option>`).join('')}</optgroup>` : '';
+}).join('');
+
+/** มาตามนัด: บันทึกสถานะ + (ถ้ามี) ค่าบริการเป็นยอด Indirect */
+async function markAttended(a) {
+  let products = [];
+  try { products = await loadProducts(); } catch { /* บันทึกสถานะได้แม้โหลดสินค้าไม่ได้ */ }
+  const svc = products.filter((p) => SALE_CATS[p.category]?.[1] === 'indirect' && p.active !== false);
+  const first = svc[0];
+  const dlg = modal(`มาตามนัด · ${fmtDT(toDate(a.startAt))}`, `
+    <p class="small" style="margin:0">บันทึกค่าบริการของนัดนี้ เก็บเป็นยอด <b>Indirect</b> (ไม่มีค่าบริการ กด "ไม่มีค่าบริการ")</p>
+    ${svc.length ? `<div class="grid2"><label class="field">รายการ<select name="pid">${productOptions(products, 'indirect', first?.id)}</select></label>
+      <label class="field">ค่าบริการ (บาท)<input name="amount" inputmode="decimal" value="${first?.price || ''}" placeholder="0"></label></div>
+    <label class="field">หมายเหตุ (ไม่บังคับ)<input name="note" maxlength="200"></label>` : '<p class="muted small">ยังไม่มีรายการค่าบริการ ผู้ดูแลระบบเพิ่มได้ที่หน้า "ยอดขาย" → ตั้งค่าสินค้า</p>'}`,
+  [['ยกเลิก', 'cancel'], ['ไม่มีค่าบริการ', 'skip'], ...(svc.length ? [['บันทึก', 'ok', 'btn-primary']] : [])]);
+  const f0 = $('#modalForm');
+  f0.pid?.addEventListener('change', () => { const o = f0.pid.selectedOptions[0]; if (o) f0.amount.value = o.dataset.price || ''; });
+  const { action, form } = await dlg;
+  if (action !== 'ok' && action !== 'skip') return false;
+  let amount = 0;
+  if (action === 'ok') {
+    amount = Number(String(form.amount.value).replace(/,/g, ''));
+    if (!(amount > 0)) { toast('ใส่ค่าบริการมากกว่า 0 หรือกด "ไม่มีค่าบริการ"'); return false; }
+  }
+  try {
+    await updateDoc(doc(db, 'appointments', a.id), { status: 'attended' });
+    if (action === 'ok') {
+      await call('sale', { op: 'add', at: toDate(a.startAt).getTime(), patientId: a.patientId, apptId: a.id, items: [{ productId: form.pid.value, qty: 1, price: amount }], note: form.note.value });
+      toast(`บันทึก "มา" และค่าบริการ ${baht(amount)} บาทแล้ว`);
+    } else toast('บันทึก "มา" แล้ว');
+    return true;
+  } catch (err) { toast(errMsg(err)); return true; }
+}
+
+/** บันทึกการขาย (Direct หรือ Indirect) ผู้ซื้อเลือกคนไข้ในระบบหรือพิมพ์เองก็ได้ */
+async function saleDialog({ patient = null, sensorId = '', presetCat = '' } = {}) {
+  const [products, plist] = await Promise.all([loadProducts(), patient ? Promise.resolve([patient]) : loadPatients()]);
+  const pre = presetCat ? products.find((p) => p.category === presetCat && p.active !== false) : null;
+  const row = (sel) => `<div class="sale-row"><select name="pid">${productOptions(products, '', sel)}</select>
+    <input name="qty" inputmode="numeric" value="1" aria-label="จำนวน"><input name="price" inputmode="decimal" aria-label="ราคาต่อหน่วย" placeholder="ราคา"><span class="sale-amt">0</span>
+    <button type="button" class="icon-btn" data-rm aria-label="ลบรายการ">✕</button></div>`;
+  const dlg = modal(patient ? `บันทึกการขาย · ${fullName(patient)}` : 'บันทึกการขาย', `
+    <div class="grid2"><label class="field">วันที่${thaiDateHtml('saleDate', ymd(new Date()))}</label>
+      ${patient ? '<span></span>' : `<label class="field">คนไข้ในระบบ (ไม่บังคับ)<input name="pick" list="sList" autocomplete="off" placeholder="พิมพ์ชื่อหรือ HN">
+        <datalist id="sList">${plist.map((p) => `<option value="${esc(`${p.hn} · ${fullName(p)}`)}"></option>`).join('')}</datalist></label>`}</div>
+    ${patient ? '' : `<div class="grid2" id="walkIn"><label class="field">หรือ ชื่อผู้ซื้อ<input name="buyerName" maxlength="80" placeholder="ผู้ซื้อทั่วไป"></label>
+      <label class="field">HN (ถ้ามี)<input name="buyerHn" maxlength="20"></label></div>`}
+    <div class="field">รายการ<div class="sale-head"><span>สินค้า / บริการ</span><span>จำนวน</span><span>ราคา/หน่วย</span><span>รวม</span><span></span></div>
+      <div id="saleRows">${row(pre?.id)}</div>
+      <button type="button" class="btn btn-sm" id="addRow" style="align-self:flex-start;margin-top:6px">+ เพิ่มรายการ</button></div>
+    <div class="sale-total">ยอดรวม <b id="saleTotal">0</b> บาท</div>
+    <label class="field">หมายเหตุ (ไม่บังคับ)<input name="note" maxlength="300"></label>`,
+  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']], { wide: true });
+  const f0 = $('#modalForm');
+  syncThaiDate($('.thdate select', f0));
+  const calc = () => {
+    let t = 0;
+    $$('.sale-row', f0).forEach((r) => { const v = (Number(r.querySelector('[name=qty]').value) || 0) * (Number(String(r.querySelector('[name=price]').value).replace(/,/g, '')) || 0); r.querySelector('.sale-amt').textContent = baht(v); t += v; });
+    $('#saleTotal').textContent = baht(t);
+  };
+  const bindRow = (r) => {
+    const sel = r.querySelector('[name=pid]'); const pr = r.querySelector('[name=price]');
+    const setPrice = () => { pr.value = sel.selectedOptions[0]?.dataset.price || ''; calc(); };
+    sel.addEventListener('change', setPrice); r.addEventListener('input', calc);
+    r.querySelector('[data-rm]').addEventListener('click', () => { if ($$('.sale-row', f0).length > 1) { r.remove(); calc(); } });
+    setPrice();
+  };
+  $$('.sale-row', f0).forEach(bindRow);
+  $('#addRow').addEventListener('click', () => { $('#saleRows').insertAdjacentHTML('beforeend', row()); bindRow($('#saleRows').lastElementChild); });
+  const { action, form } = await dlg;
+  if (action !== 'ok') return false;
+  const items = $$('.sale-row', form).map((r) => ({ productId: r.querySelector('[name=pid]').value, qty: Number(r.querySelector('[name=qty]').value), price: Number(String(r.querySelector('[name=price]').value).replace(/,/g, '')) }));
+  if (items.some((i) => !(i.qty >= 1) || !(i.price >= 0) || Number.isNaN(i.price))) { toast('ตรวจจำนวนและราคาให้ถูกต้อง'); return false; }
+  const dIso = form.saleDate.value;
+  if (!dIso) { toast('กรุณาใส่วันที่'); return false; }
+  const at = new Date(`${dIso}T12:00:00`).getTime();
+  let patientId = patient?.id || '';
+  if (!patientId && form.pick?.value.trim()) {
+    const hn = String(form.pick.value).split(' · ')[0].trim();
+    const found = plist.find((p) => String(p.hn) === hn);
+    if (!found) { toast('เลือกคนไข้จากรายการ หรือเว้นว่างแล้วพิมพ์ชื่อผู้ซื้อ'); return false; }
+    patientId = found.id;
+  }
+  try {
+    const r = await call('sale', { op: 'add', at, items, patientId, sensorId, buyerName: form.buyerName?.value || '', buyerHn: form.buyerHn?.value || '', note: form.note.value });
+    toast(`บันทึกการขาย ${baht(r.total)} บาทแล้ว`);
+    return true;
+  } catch (err) { toast(errMsg(err)); return false; }
+}
+
+async function productsDialog() {
+  const list = await loadProducts(true);
+  const row = (p = {}) => `<div class="prod-row" data-id="${esc(p.id || '')}"><input name="name" maxlength="80" value="${esc(p.name || '')}" placeholder="ชื่อสินค้า/บริการ">
+    <select name="category">${Object.entries(SALE_CATS).map(([k, [l, kind]]) => `<option value="${k}" ${p.category === k ? 'selected' : ''}>${esc(l)} (${KIND_TEXT[kind]})</option>`).join('')}</select>
+    <input name="price" inputmode="decimal" value="${p.price ?? ''}" placeholder="ราคา"><input name="unit" maxlength="20" value="${esc(p.unit || '')}" placeholder="หน่วย">
+    <label class="checks" style="white-space:nowrap"><label><input type="checkbox" name="active" ${p.active === false ? '' : 'checked'}>ใช้งาน</label></label></div>`;
+  const dlg = modal('ตั้งค่าสินค้าและบริการ', `
+    <p class="muted small" style="margin:0">ราคาที่ตั้งไว้จะขึ้นให้อัตโนมัติตอนบันทึกการขาย แก้ได้ทุกครั้ง · หมวดเป็นตัวกำหนดว่าเป็นยอด Direct หรือ Indirect · ไม่ใช้แล้วให้เอาเครื่องหมาย "ใช้งาน" ออก (ยอดเดิมยังอยู่)</p>
+    <div class="prod-head"><span>ชื่อ</span><span>หมวด</span><span>ราคา (บาท)</span><span>หน่วย</span><span></span></div>
+    <div id="prodRows">${list.map(row).join('')}</div>
+    <button type="button" class="btn btn-sm" id="addProd" style="align-self:flex-start">+ เพิ่มสินค้า/บริการ</button>`,
+  [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']], { wide: true });
+  $('#addProd').addEventListener('click', () => $('#prodRows').insertAdjacentHTML('beforeend', row()));
+  const { action, form } = await dlg;
+  if (action !== 'ok') return false;
+  const rows = $$('.prod-row', form);
+  try {
+    for (const r of rows) {
+      const v = { id: r.dataset.id || '', name: r.querySelector('[name=name]').value.trim(), category: r.querySelector('[name=category]').value,
+        price: Number(String(r.querySelector('[name=price]').value || '0').replace(/,/g, '')), unit: r.querySelector('[name=unit]').value.trim(), active: r.querySelector('[name=active]').checked };
+      if (!v.id && !v.name) continue;
+      const old = list.find((p) => p.id === v.id);
+      if (old && old.name === v.name && old.category === v.category && Number(old.price) === v.price && (old.unit || '') === v.unit && (old.active !== false) === v.active) continue;
+      await call('products', { op: 'upsert', ...v });
+    }
+    delete MEMO.products; toast('บันทึกสินค้าแล้ว'); return true;
+  } catch (err) { toast(errMsg(err)); return false; }
+}
+
+let SALES_MONTH = null;
+async function viewSales() {
+  const now = new Date();
+  if (!SALES_MONTH) SALES_MONTH = { y: now.getFullYear(), m: now.getMonth() };
+  const { y, m } = SALES_MONTH;
+  shell('sales', `
+    <div class="page-head"><div><h1>ยอดขาย</h1><span class="sub">Direct = ขายสินค้า (เซนเซอร์ CGM เครื่องวัด เข็ม Strip) · Indirect = ค่าบริการตามนัด</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${S.role === 'admin' ? '<button class="btn" id="prodSet">ตั้งค่าสินค้า</button>' : ''}<button class="btn" id="csv">ส่งออก CSV</button><button class="btn btn-primary" id="newSale">+ บันทึกการขาย</button></div></div>
+    <div class="month-nav"><button class="btn btn-sm" id="mPrev" aria-label="เดือนก่อน">‹</button><b>${monthLabel(y, m)}</b><button class="btn btn-sm" id="mNext" aria-label="เดือนถัดไป" ${y === now.getFullYear() && m === now.getMonth() ? 'disabled' : ''}>›</button></div>
+    <section class="tiles"><div class="tile t-blue"><span class="label">ยอด Direct</span><span class="num" id="sD">–</span></div>
+      <div class="tile t-green"><span class="label">ยอด Indirect</span><span class="num" id="sI">–</span></div>
+      <div class="tile t-orange"><span class="label">รวมทั้งเดือน</span><span class="num" id="sT">–</span></div>
+      <div class="tile t-blue"><span class="label">จำนวนรายการ</span><span class="num" id="sN">–</span></div></section>
+    <div class="sales-grid">
+      <section class="panel"><div class="panel-head"><h2>แยกตามหมวด</h2><span class="muted small">${monthLabel(y, m)}</span></div><div class="table-wrap" id="byCat"><div class="empty">กำลังโหลด…</div></div></section>
+      <section class="panel"><div class="panel-head"><h2>สรุปรายเดือน</h2><span class="muted small">6 เดือนล่าสุด · คลิกเพื่อดูเดือนนั้น</span></div><div class="table-wrap" id="byMonth"></div></section>
+    </div>
+    <section class="panel"><div class="panel-head"><h2>รายการขาย</h2><span class="muted small" id="lCount"></span></div><div class="table-wrap" id="saleList"></div></section>`);
+  $('#mPrev').addEventListener('click', () => { SALES_MONTH = m === 0 ? { y: y - 1, m: 11 } : { y, m: m - 1 }; viewSales(); });
+  $('#mNext').addEventListener('click', () => { SALES_MONTH = m === 11 ? { y: y + 1, m: 0 } : { y, m: m + 1 }; viewSales(); });
+  $('#newSale').addEventListener('click', async () => { if (await saleDialog()) viewSales(); });
+  $('#prodSet')?.addEventListener('click', async () => { if (await productsDialog()) viewSales(); });
+  const from6 = new Date(y, m - 5, 1).getTime(); const monthStart = new Date(y, m, 1).getTime(); const monthEnd = new Date(y, m + 1, 1).getTime();
+  let sales = [];
+  try {
+    const snap = await getDocs(query(collection(db, 'sales'), where('at', '>=', Timestamp.fromMillis(from6)), where('at', '<', Timestamp.fromMillis(monthEnd))));
+    sales = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => toDate(b.at) - toDate(a.at));
+  } catch (err) { console.error(err); $('#byCat').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; return; }
+  const live = sales.filter((x) => !x.voided);
+  const inMonth = live.filter((x) => { const t = toDate(x.at).getTime(); return t >= monthStart && t < monthEnd; });
+  const sumKind = (arr, k) => arr.reduce((t, x) => t + (x.items || []).filter((i) => i.kind === k).reduce((a, i) => a + i.amount, 0), 0);
+  const D = sumKind(inMonth, 'direct'), I = sumKind(inMonth, 'indirect');
+  $('#sD').innerHTML = `${baht(D)} <small>บาท</small>`; $('#sI').innerHTML = `${baht(I)} <small>บาท</small>`; $('#sT').innerHTML = `${baht(D + I)} <small>บาท</small>`; $('#sN').textContent = inMonth.length;
+  // แยกตามหมวด
+  const cats = new Map();
+  inMonth.forEach((x) => (x.items || []).forEach((i) => { const c = cats.get(i.category) || { qty: 0, amt: 0 }; c.qty += i.qty; c.amt += i.amount; cats.set(i.category, c); }));
+  const catRows = Object.entries(SALE_CATS).filter(([k]) => cats.has(k));
+  $('#byCat').innerHTML = catRows.length ? `<table><thead><tr><th>หมวด</th><th>ประเภท</th><th style="text-align:right">จำนวน</th><th style="text-align:right">ยอด (บาท)</th></tr></thead><tbody>
+    ${catRows.map(([k, [l, kind]]) => `<tr><td>${esc(l)}</td><td><span class="tag ${kind === 'direct' ? 'blue' : 'normal'}">${KIND_TEXT[kind]}</span></td><td style="text-align:right">${cats.get(k).qty}</td><td style="text-align:right;font-weight:600">${baht(cats.get(k).amt)}</td></tr>`).join('')}
+    <tr class="sum-row"><td colspan="3">รวม</td><td style="text-align:right">${baht(D + I)}</td></tr></tbody></table>` : '<div class="empty">ยังไม่มียอดในเดือนนี้</div>';
+  // 6 เดือน
+  const months = Array.from({ length: 6 }, (_, i) => { const d = new Date(y, m - 5 + i, 1); return { y: d.getFullYear(), m: d.getMonth(), s: d.getTime(), e: new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() }; }).reverse();
+  $('#byMonth').innerHTML = `<table><thead><tr><th>เดือน</th><th style="text-align:right">Direct</th><th style="text-align:right">Indirect</th><th style="text-align:right">รวม</th></tr></thead><tbody>
+    ${months.map((mm) => { const arr = live.filter((x) => { const t = toDate(x.at).getTime(); return t >= mm.s && t < mm.e; }); const d = sumKind(arr, 'direct'), i = sumKind(arr, 'indirect');
+      return `<tr class="click${mm.y === y && mm.m === m ? ' sel' : ''}" data-ym="${mm.y}-${mm.m}"><td>${monthLabel(mm.y, mm.m)}</td><td style="text-align:right">${baht(d)}</td><td style="text-align:right">${baht(i)}</td><td style="text-align:right;font-weight:600">${baht(d + i)}</td></tr>`; }).join('')}</tbody></table>`;
+  $$('#byMonth [data-ym]').forEach((tr) => tr.addEventListener('click', () => { const [yy, mm] = tr.dataset.ym.split('-').map(Number); SALES_MONTH = { y: yy, m: mm }; viewSales(); }));
+  // รายการ
+  const all = sales.filter((x) => { const t = toDate(x.at).getTime(); return t >= monthStart && t < monthEnd; });
+  $('#lCount').textContent = `${inMonth.length} รายการ${all.length > inMonth.length ? ` · ยกเลิก ${all.length - inMonth.length}` : ''}`;
+  $('#saleList').innerHTML = all.length ? `<table><thead><tr><th>วันที่</th><th>ผู้ซื้อ</th><th>รายการ</th><th>ประเภท</th><th style="text-align:right">ยอด (บาท)</th><th>บันทึกโดย</th><th class="no-print"></th></tr></thead><tbody>
+    ${all.map((x) => `<tr class="${x.voided ? 'voided' : ''}"><td style="white-space:nowrap">${esc(fmtDate(toDate(x.at)))}</td>
+      <td>${x.patientId ? `<a href="#/patient/${esc(x.patientId)}">${esc(x.buyerName || '')}</a>` : esc(x.buyerName || 'ผู้ซื้อทั่วไป')}${x.buyerHn ? `<div class="muted small">HN ${esc(x.buyerHn)}</div>` : ''}</td>
+      <td>${(x.items || []).map((i) => `<div>${esc(i.name)} × ${i.qty}</div>`).join('')}${x.apptId ? '<div class="muted small">ค่าบริการตามนัด</div>' : ''}${x.note ? `<div class="muted small">${esc(x.note)}</div>` : ''}${x.voided ? `<div class="small" style="color:#B3302D">ยกเลิก: ${esc(x.voidReason || '')} (${esc(x.voidedBy || '')})</div>` : ''}</td>
+      <td><span class="tag ${x.kind === 'indirect' ? 'normal' : 'blue'}">${KIND_TEXT[x.kind] || ''}</span></td><td style="text-align:right;font-weight:600">${baht(x.total)}</td>
+      <td class="muted small">${esc(x.byName || '')}</td><td class="no-print" style="text-align:right">${!x.voided && (x.byUid === S.user.uid || S.role === 'admin') ? `<button class="btn btn-sm btn-link" data-void="${esc(x.id)}">ยกเลิก</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">ยังไม่มีรายการในเดือนนี้</div>';
+  $$('[data-void]').forEach((b) => b.addEventListener('click', async () => {
+    const { action, form } = await modal('ยกเลิกรายการขาย', '<p class="muted small" style="margin:0">รายการจะยังอยู่ในระบบแต่ไม่นับยอด และบันทึกว่าใครยกเลิก</p><label class="field">เหตุผล<input name="r" required maxlength="200" placeholder="เช่น บันทึกซ้ำ / ใส่ราคาผิด"></label>', [['ไม่ยกเลิก', 'cancel'], ['ยกเลิกรายการ', 'ok', 'btn-danger']]);
+    if (action !== 'ok') return;
+    try { await call('sale', { op: 'void', id: b.dataset.void, reason: form.r.value }); toast('ยกเลิกรายการแล้ว'); viewSales(); } catch (err) { toast(errMsg(err)); }
+  }));
+  $('#csv').addEventListener('click', () => {
+    const rows = [['วันที่', 'HN', 'ผู้ซื้อ', 'รายการ', 'หมวด', 'ประเภทยอด', 'จำนวน', 'ราคา/หน่วย', 'ยอด', 'บันทึกโดย', 'สถานะ', 'หมายเหตุ']];
+    all.slice().reverse().forEach((x) => (x.items || []).forEach((i) => rows.push([toDate(x.at).toLocaleDateString('th-TH'), x.buyerHn || '', x.buyerName || '', i.name, SALE_CATS[i.category]?.[0] || '', KIND_TEXT[i.kind] || '', i.qty, i.price, i.amount, x.byName || '', x.voided ? `ยกเลิก: ${x.voidReason || ''}` : '', x.note || ''])));
+    const csv = '\ufeff' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `ยอดขาย-${y + 543}-${String(m + 1).padStart(2, '0')}.csv`; a.click(); URL.revokeObjectURL(a.href);
+  });
+}
+
+// ============================================================
+// CGM: ภาพรวมคนไข้ CGM (ข้อมูลค่าอยู่ในระบบ LinX แยก) — ครบรอบเมื่อไร ต้องส่งผลวันไหน ยอดขายเซนเซอร์
+// ============================================================
+let CGM_FILTER = 'all';
+async function viewCgm() {
+  shell('cgm', `
+    <div class="page-head"><div><h1>CGM</h1><span class="sub">ภาพรวมคนไข้ CGM · ข้อมูลค่าน้ำตาลอยู่ในระบบ LinX</span></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="muted small" id="rdInfo"></span>${S.role === 'admin' ? '<button class="btn btn-sm" id="rdSet">ตั้งวันส่งผล</button>' : ''}</div></div>
+    <section class="tiles" id="cgmKpi"><div class="tile t-blue"><span class="label">คนไข้ CGM</span><span class="num" id="c1">–</span></div>
+      <div class="tile t-green"><span class="label">กำลังติดเซนเซอร์</span><span class="num" id="c2">–</span></div>
+      <div class="tile t-orange"><span class="label">ครบรอบภายใน 3 วัน</span><span class="num" id="c3">–</span></div>
+      <div class="tile t-red"><span class="label">ต้องส่งผล (ค้าง)</span><span class="num" id="c4">–</span></div>
+      <div class="tile t-blue"><span class="label">ติดเซนเซอร์เดือนนี้</span><span class="num" id="c5">–</span></div>
+      <div class="tile t-green"><span class="label">ยอดขาย CGM เดือนนี้</span><span class="num" id="c6">–</span></div></section>
+    <div class="fchips" id="cgmF"></div>
+    <section class="panel"><div class="table-wrap" id="cgmTable"><div class="empty">กำลังโหลด…</div></div></section>`);
+  let reportDays = 3;
+  const [pats, sensSnap, salesSnap, cfg] = await Promise.all([
+    loadPatients(), getDocs(collection(db, 'cgmSensors')),
+    getDocs(query(collection(db, 'sales'), where('at', '>=', Timestamp.fromMillis(new Date(new Date().getFullYear() - 1, 0, 1).getTime())))).catch(() => ({ docs: [] })),
+    call('cgmSettings', {}).catch(() => ({ reportDays: 3 })),
+  ]);
+  reportDays = cfg.reportDays;
+  $('#rdInfo').textContent = `ส่งสรุปผลภายใน ${reportDays} วันหลังเซนเซอร์หมด`;
+  $('#rdSet')?.addEventListener('click', async () => {
+    const { action, form } = await modal('ตั้งวันส่งสรุปผล CGM', `<label class="field">ส่งสรุปผลให้คนไข้ภายในกี่วัน หลังเซนเซอร์หมดอายุ<input name="n" inputmode="numeric" value="${reportDays}"></label>`, [['ยกเลิก', 'cancel'], ['บันทึก', 'ok', 'btn-primary']]);
+    if (action !== 'ok') return;
+    try { await call('cgmSettings', { op: 'set', reportDays: Number(form.n.value) }); toast('บันทึกแล้ว'); viewCgm(); } catch (err) { toast(errMsg(err)); }
+  });
+  const sensors = sensSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const sales = salesSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => !x.voided);
+  const cgmPats = pats.filter((p) => (p.programs || []).includes('cgm'));
+  const today = ymd(new Date());
+  const daysTo = (iso) => Math.round((new Date(`${iso}T00:00:00`) - new Date(`${today}T00:00:00`)) / 86400000);
+  const cgmAmt = (arr) => arr.reduce((t, x) => t + (x.items || []).filter((i) => i.category === 'cgm_sensor').reduce((a, i) => a + i.amount, 0), 0);
+  const rows = cgmPats.map((p) => {
+    const ss = sensors.filter((x) => x.patientId === p.id).sort((a, b) => (b.roundNo || 0) - (a.roundNo || 0));
+    const cur = ss[0];
+    const due = cur ? addDays(cur.endedAt || cur.expiresAt, reportDays) : '';
+    const pending = ss.filter((x) => !x.reportSentAt && x.expiresAt && x.expiresAt <= today).length;
+    return { p, cur, rounds: ss.length, due, pending, active: cur && cur.status === 'active', left: cur ? daysTo(cur.expiresAt) : null, amt: cgmAmt(sales.filter((x) => x.patientId === p.id)) };
+  }).sort((a, b) => (a.cur ? (a.active ? a.left : 1000 + (a.due < today ? -500 : 0)) : 9999) - (b.cur ? (b.active ? b.left : 1000 + (b.due < today ? -500 : 0)) : 9999));
+  const mStart = ymd(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const monthSales = sales.filter((x) => toDate(x.at) >= new Date(`${mStart}T00:00:00`));
+  $('#c1').textContent = cgmPats.length; $('#c2').textContent = rows.filter((r) => r.active).length;
+  $('#c3').textContent = rows.filter((r) => r.active && r.left <= 3).length; $('#c4').textContent = rows.filter((r) => r.pending).length;
+  $('#c5').textContent = sensors.filter((x) => (x.appliedAt || '') >= mStart).length; $('#c6').innerHTML = `${baht(cgmAmt(monthSales))} <small>บาท</small>`;
+  const F = [['all', 'ทั้งหมด', () => true], ['active', 'กำลังติด', (r) => r.active], ['soon', 'ครบภายใน 3 วัน', (r) => r.active && r.left <= 3], ['report', 'ต้องส่งผล', (r) => r.pending > 0], ['none', 'ยังไม่มีเซนเซอร์', (r) => !r.cur]];
+  const draw = () => {
+    $('#cgmF').innerHTML = F.map(([k, l, fn]) => `<button type="button" data-f="${k}" aria-pressed="${k === CGM_FILTER}" class="${k === 'report' && rows.some(fn) ? 'warn' : ''}">${l} <b>${rows.filter(fn).length}</b></button>`).join('');
+    $$('#cgmF [data-f]').forEach((b) => b.addEventListener('click', () => { CGM_FILTER = b.dataset.f; draw(); }));
+    const list = rows.filter(F.find((f) => f[0] === CGM_FILTER)[2]);
+    $('#cgmTable').innerHTML = list.length ? `<table><thead><tr><th>คนไข้</th><th>รอบ</th><th>วันที่ติด</th><th>ครบรอบ (หมดอายุ)</th><th>ส่งสรุปผลภายใน</th><th>ส่งผล</th><th style="text-align:right">ยอดขาย CGM</th><th class="no-print"></th></tr></thead><tbody>
+      ${list.map((r) => {
+        const c = r.cur;
+        const leftTxt = !c ? '' : r.active ? (r.left < 0 ? `<span class="tag critical">เลยมา ${-r.left} วัน</span>` : r.left === 0 ? '<span class="tag warning">วันนี้</span>' : `<span class="tag ${r.left <= 3 ? 'warning' : 'info'}">อีก ${r.left} วัน</span>`) : `<span class="tag info">${esc(CGM_STATUS[c.status] || 'สิ้นสุด')}</span>`;
+        const dueTxt = !c ? '–' : c.reportSentAt ? '–' : `${esc(thaiDate(r.due))}${r.due < today ? ' <span class="tag critical">เลยกำหนด</span>' : r.due === today ? ' <span class="tag warning">วันนี้</span>' : ''}`;
+        return `<tr><td><a href="#/patient/${esc(r.p.id)}" style="font-weight:600">${esc(fullName(r.p))}</a><div class="muted small">HN ${esc(r.p.hn)}</div></td>
+          <td>${c ? `รอบที่ ${c.roundNo}` : '–'}${r.rounds > 1 ? `<div class="muted small">ทั้งหมด ${r.rounds} รอบ</div>` : ''}</td>
+          <td>${c ? esc(thaiDate(c.appliedAt)) : '<span class="muted">ยังไม่ติด</span>'}</td>
+          <td>${c ? `${esc(thaiDate(c.expiresAt))} ${leftTxt}` : '–'}</td><td>${dueTxt}</td>
+          <td>${!c ? '–' : c.reportSentAt ? `<span class="tag normal">ส่งแล้ว ${esc(thaiDate(c.reportSentAt))}</span>` : c.expiresAt <= today || c.status !== 'active' ? `<button class="btn btn-sm btn-primary" data-sent="${esc(c.id)}">ส่งผลแล้ว</button>` : '<span class="muted small">รอเซนเซอร์หมด</span>'}${r.pending > 1 ? `<div class="small" style="color:#B3302D">ค้างส่ง ${r.pending} รอบ</div>` : ''}</td>
+          <td style="text-align:right">${r.amt ? `${baht(r.amt)}` : '<span class="muted">–</span>'}</td>
+          <td class="no-print" style="text-align:right"><button class="btn btn-sm" data-sell="${esc(r.p.id)}">+ ขายเซนเซอร์</button></td></tr>`;
+      }).join('')}</tbody></table>` : '<div class="empty">ไม่มีคนไข้ในกลุ่มนี้</div>';
+    $$('[data-sent]').forEach((b) => b.addEventListener('click', async () => {
+      try { await updateDoc(doc(db, 'cgmSensors', b.dataset.sent), { reportSentAt: today }); toast('บันทึกว่าส่งผลแล้ว'); viewCgm(); } catch (err) { toast(errMsg(err)); }
+    }));
+    $$('[data-sell]').forEach((b) => b.addEventListener('click', async () => {
+      const r = rows.find((x) => x.p.id === b.dataset.sell);
+      if (await saleDialog({ patient: r.p, sensorId: r.cur?.id || '', presetCat: 'cgm_sensor' })) viewCgm();
+    }));
+  };
+  draw();
+}
+
 // ---------- ดาว (รายการโปรด) ของเจ้าหน้าที่แต่ละคน ----------
 const favSet = () => new Set(S.staff?.favorites || []);
 const starBtn = (pid) => { const on = favSet().has(pid); return `<button type="button" class="star${on ? ' on' : ''}" data-star="${esc(pid)}" aria-pressed="${on}" title="${on ? 'เอาออกจากรายการโปรด' : 'ติดดาว (รายการโปรด)'}" aria-label="ติดดาว">${on ? '★' : '☆'}</button>`; };
@@ -902,6 +1193,7 @@ async function apptDialog({ patient = null, appt = null, reschedule = false, pat
 /** บันทึกผล: มา / ไม่มา / ยกเลิก */
 async function markAppt(a, status) {
   let statusNote = '';
+  if (status === 'attended') return markAttended(a);
   if (status !== 'attended') {
     const { action, form } = await modal(`${APPT_STATUS[status]} · ${fmtDT(toDate(a.startAt))}`,
       `<label class="field">${status === 'no_show' ? 'บันทึกการติดตาม (เช่น โทรแล้ว ไม่รับสาย / นัดใหม่แล้ว)' : 'เหตุผล'}<input name="note" maxlength="300"></label>`,
@@ -1095,7 +1387,8 @@ async function sensorDialog(p, x = null) {
     <label class="field">หมายเหตุ<textarea name="note" rows="2" maxlength="300">${esc(x?.note || '')}</textarea></label>
     ${isEnd ? `<div class="grid2"><label class="field">สถานะ<select name="status">${Object.entries(CGM_STATUS).map(([k, l]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field">วันที่สิ้นสุดจริง<input name="endedAt" type="date" value="${esc(x.endedAt || (x.status === 'active' ? '' : today))}"></label></div>
-    <label class="field">สรุปผลรอบนี้ (เช่น Time in Range, คำแนะนำ)<textarea name="summary" rows="3" maxlength="500">${esc(x.summary || '')}</textarea></label>` : ''}`,
+    <label class="field">สรุปผลรอบนี้ (เช่น Time in Range, คำแนะนำ)<textarea name="summary" rows="3" maxlength="500">${esc(x.summary || '')}</textarea></label>` : `
+    <label class="checks"><label><input type="checkbox" name="sell" checked>บันทึกยอดขายเซนเซอร์ (Direct) ต่อจากนี้</label></label>`}`,
   [['ยกเลิก', 'cancel'], [x ? 'บันทึก' : 'บันทึกรอบใหม่', 'ok', 'btn-primary']]);
   const f0 = $('#modalForm');
   f0.appliedAt.addEventListener('change', () => { if (f0.appliedAt.value) f0.expiresAt.value = addDays(f0.appliedAt.value, SENSOR_DAYS); });
@@ -1117,7 +1410,10 @@ async function sensorDialog(p, x = null) {
       }
       await updateDoc(doc(db, 'cgmSensors', x.id), data);
     } else {
-      await addDoc(collection(db, 'cgmSensors'), { patientId: p.id, ...data, createdAt: serverTimestamp() });
+      const ref = await addDoc(collection(db, 'cgmSensors'), { patientId: p.id, ...data, createdAt: serverTimestamp() });
+      toast('บันทึกแล้ว');
+      if (form.sell?.checked) await saleDialog({ patient: p, sensorId: ref.id, presetCat: 'cgm_sensor' });
+      return true;
     }
     toast('บันทึกแล้ว');
     return true;
@@ -1399,7 +1695,7 @@ async function viewPatient(pid) {
     ${panel('weight', 'น้ำหนัก <span class="unit">kg</span>')}
     ${(p.programs || []).includes('food') ? `<section class="panel"><div class="panel-head"><h2>อาหารรายวัน</h2><span class="muted small" id="mSum"></span></div>
       <div class="table-wrap" id="mTable"><div class="empty">กำลังโหลด…</div></div>
-      <div class="panel-body" style="border-top:1px solid var(--line-2)"><h3 id="mealTitle" class="m-sub">รูปอาหาร</h3><span class="muted small no-print">คลิกแถวในตารางอาหารหรือตารางน้ำตาลเพื่อเปลี่ยนวัน</span><div class="meals" id="meals"></div></div></section>` : ''}
+      <div class="panel-body no-print" style="border-top:1px solid var(--line-2)"><h3 id="mealTitle" class="m-sub">รูปอาหาร</h3><span class="muted small no-print">คลิกแถวในตารางอาหารหรือตารางน้ำตาลเพื่อเปลี่ยนวัน</span><div class="meals" id="meals"></div></div></section>` : ''}
     ${(p.programs || []).includes('cgm') ? `<section class="panel" id="cgmPanel"><div class="panel-head"><h2>ประวัติการติดเซนเซอร์ CGM</h2>
       <span style="display:flex;gap:8px;align-items:center"><span class="muted small" id="cgmSum"></span>${isNurse() ? '<button class="btn btn-sm btn-primary no-print" id="addSensor">+ ติดเซนเซอร์รอบใหม่</button>' : ''}</span></div>
       <div class="table-wrap" id="cgmList"><div class="empty">กำลังโหลด…</div></div></section>` : ''}

@@ -473,3 +473,7 @@ img[data-ph].ready { animation: phIn .25s ease; }
 .photo-full { position: fixed; inset: 0; z-index: 60; background: rgba(8,20,32,.92); display: flex; align-items: center; justify-content: center; }
 .photo-full img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .photo-full .icon-btn { position: absolute; top: 10px; right: 10px; color: #fff; font-size: 22px; }
+
+/* ข้อความ "แตะเพื่อกรอก" ในวงกลมน้ำตาล: ตัวเล็กลงให้อยู่ในช่องครบคำ (ตัวเลขที่พิมพ์ยังใหญ่เท่าเดิม) */
+.gauge-in input { width: 170px; }
+.gauge-in input::placeholder { font-size: 22px; font-weight: 400; color: #9AA9B8; letter-spacing: 0; }
