@@ -10,14 +10,14 @@
 export const DEFAULT_THRESHOLDS = {
   bp: {
     sysHigh: 140, diaHigh: 90,          // เฝ้าระวัง
-    sysCrit: 180, diaCrit: 110,         // วิกฤต (สูง)
+    sysCrit: 161, diaCrit: 101,         // วิกฤต (สูง) = ตัวบนเกิน 160 หรือ ตัวล่างเกิน 100 → แจ้งเข้า LINE
     sysLow: 90,                         // เฝ้าระวัง (ต่ำ)
     sysCritLow: 80,                     // วิกฤต (ต่ำ)
   },
   pulse: { low: 50, high: 110, critLow: 40, critHigh: 130 },
   glucose: {
     preLow: 80, preHigh: 100,           // ก่อนอาหาร (เกิน 100 = เกินเกณฑ์)
-    postHigh: 100,                      // หลังอาหาร 2 ชม. (เกิน 100 = เกินเกณฑ์ ปรับรายคนได้)
+    postHigh: 140,                      // หลังอาหาร 2 ชม. (เกิน 140 = เกินเกณฑ์ ปรับรายคนได้)
     bedLow: 90, bedHigh: 100,           // ก่อนนอน
     otherHigh: 100,                     // กลางดึก / มีอาการ / อื่นๆ
     critLow: 70, critHigh: 250,         // วิกฤต ทุกช่วงเวลา

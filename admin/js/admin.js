@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261224e';
+} from './gas-firebase.js?v=20261225a';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261224e';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261225a';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261224e';
+} from './evaluate.js?v=20261225a';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -393,7 +393,7 @@ function shell(active, inner) {
 }
 
 // ตรวจว่าเซิร์ฟเวอร์ (Apps Script) เป็นเวอร์ชันที่หน้าเว็บนี้ต้องใช้หรือยัง ถ้าเก่า: ขึ้นแถบเตือนให้ Deploy ใหม่
-const NEED_SERVER = '20261224e';
+const NEED_SERVER = '20261225a';
 let SERVER_CHECKED = null;
 function checkServer() {
   if (!SERVER_CHECKED) SERVER_CHECKED = call('version', {}).then((r) => r.version || '', () => '');
