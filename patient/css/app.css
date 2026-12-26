@@ -477,3 +477,8 @@ img[data-ph].ready { animation: phIn .25s ease; }
 /* ข้อความ "แตะเพื่อกรอก" ในวงกลมน้ำตาล: ตัวเล็กลงให้อยู่ในช่องครบคำ (ตัวเลขที่พิมพ์ยังใหญ่เท่าเดิม) */
 .gauge-in input { width: 170px; }
 .gauge-in input::placeholder { font-size: 22px; font-weight: 400; color: #9AA9B8; letter-spacing: 0; }
+
+/* ข้อความเฉพาะภาษา (สลับตาม <html lang>) */
+[data-only] { display: none; }
+html[lang="th"] [data-only="th"], html[lang="en"] [data-only="en"], html[lang="ja"] [data-only="ja"] { display: inline; }
+html[lang="th"] .only-foreign { display: none; }

@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261225a';
+} from './gas-firebase.js?v=20261225b';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261225a';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261225b';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261225a';
+} from './evaluate.js?v=20261225b';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -393,7 +393,7 @@ function shell(active, inner) {
 }
 
 // ตรวจว่าเซิร์ฟเวอร์ (Apps Script) เป็นเวอร์ชันที่หน้าเว็บนี้ต้องใช้หรือยัง ถ้าเก่า: ขึ้นแถบเตือนให้ Deploy ใหม่
-const NEED_SERVER = '20261225a';
+const NEED_SERVER = '20261225b';
 let SERVER_CHECKED = null;
 function checkServer() {
   if (!SERVER_CHECKED) SERVER_CHECKED = call('version', {}).then((r) => r.version || '', () => '');
@@ -1462,7 +1462,7 @@ async function loadSensors(p) {
 async function loadPatientAppts(p) {
   const box = $('#apptList');
   if (!box) return;
-  const from = new Date(Date.now() - 180 * 86400000); const to = new Date(Date.now() + 400 * 86400000);
+  const from = startOfDay(new Date(Date.now() - 180 * 86400000)); const to = startOfDay(new Date(Date.now() + 400 * 86400000));
   let list = [];
   try { list = await loadAppointments(from, to, p.id); } catch (err) { console.error(err); box.innerHTML = '<div class="empty">โหลดนัดไม่สำเร็จ</div>'; return; }
   const now = startOfDay().getTime();
@@ -1801,7 +1801,7 @@ async function loadPatientData(p, days) {
   let vitals = [];
   try {
     const snap = await getDocs(query(collection(db, 'vitals'), where('patientId', '==', p.id),
-      where('takenAt', '>=', Timestamp.fromMillis(start)), where('takenAt', '<=', Timestamp.fromMillis(end)), orderBy('takenAt', 'desc'), limit(1500)));
+      where('takenAt', '>=', Timestamp.fromMillis(start)), where('takenAt', '<=', Timestamp.fromMillis(dayEnd(end))), orderBy('takenAt', 'desc'), limit(1500)));
     vitals = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   } catch (err) { console.error(err); toast('โหลดข้อมูลไม่สำเร็จ'); return; }
   const byId = new Map(vitals.map((v) => [v.id, v]));
@@ -2129,12 +2129,14 @@ async function importBatchesDialog(p, done) {
 }
 
 // ตารางอาหารรายวัน (ข้อความ) วันละ 1 แถว: เวลา + คำบรรยาย + น้ำตาลก่อน→หลังมื้อนั้น
+// ปัดเวลาสิ้นสุดเป็นสิ้นวัน: เงื่อนไขค้นหาเหมือนเดิมตลอดวัน เซิร์ฟเวอร์จึงใช้ผลที่แคชไว้ได้ (เร็วขึ้น)
+function dayEnd(ms) { return startOfDay(new Date(ms)).getTime() + 86400000 - 1; }
 async function loadMealTable(p, start, glu, t, end = Date.now()) {
   const box = $('#mTable');
   let meals = [];
   try {
     const snap = await getDocs(query(collection(db, 'meals'), where('patientId', '==', p.id),
-      where('eatenAt', '>=', Timestamp.fromMillis(start)), where('eatenAt', '<=', Timestamp.fromMillis(end)), orderBy('eatenAt', 'desc'), limit(500)));
+      where('eatenAt', '>=', Timestamp.fromMillis(start)), where('eatenAt', '<=', Timestamp.fromMillis(dayEnd(end))), orderBy('eatenAt', 'desc'), limit(500)));
     meals = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   } catch (err) { console.error(err); if (box) box.innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; return []; }
   const days = new Map();

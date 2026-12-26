@@ -7,14 +7,19 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
   getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth, cachedDocs, peekCached, editCached,
-} from './gas-firebase.js?v=20261225a';
+} from './gas-firebase.js?v=20261225b';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261225a';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261225b';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261225a';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261225a';
+} from './evaluate.js?v=20261225b';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261225b';
+// คำว่า HN: คนไข้อาจไม่เข้าใจ จึงแสดงคำเต็มตามภาษาที่เลือก (สลับภาษาแล้วเปลี่ยนตามทันทีด้วย CSS)
+function hnLabel(short = false) {
+  const th = short ? 'HN' : 'เลขประจำตัวผู้ป่วย (HN)';
+  return `<span data-notr><span data-only="th">${th}</span><span data-only="en">Hospital Number</span><span data-only="ja">${short ? 'Hospital Number' : '病院の患者番号 (Hospital Number) を登録して'}</span></span>`;
+}
 initI18n();
 
 const APP_NAME = 'Telemonitoring';
@@ -406,6 +411,7 @@ function viewRegister() {
         <label class="field">ชื่อ<input name="firstName" required maxlength="80" autocomplete="given-name"></label>
         <label class="field">นามสกุล<input name="lastName" required maxlength="80" autocomplete="family-name"></label>
       </div>
+      <p class="hint only-foreign" style="margin:-4px 0 4px">กรุณากรอกชื่อ-นามสกุลเป็นตัวอักษรภาษาอังกฤษ เพื่อให้เจ้าหน้าที่อ่านได้</p>
       <label class="field">เบอร์โทรศัพท์<input name="phone" type="tel" inputmode="tel" required maxlength="20" autocomplete="tel" placeholder="08X-XXX-XXXX"></label>
       <div class="field" role="radiogroup" aria-label="เพศ">เพศ
         <div class="choice-row">
@@ -420,7 +426,7 @@ function viewRegister() {
       <label class="check"><input type="checkbox" name="consent" required>
         <span>ยินยอมให้โรงพยาบาลเก็บและใช้ข้อมูลสุขภาพที่บันทึก เพื่อการดูแลรักษาโดยทีมแพทย์และพยาบาล</span></label>
     </form>
-    <p class="hint center">ส่วนสูงใช้คำนวณ BMI · พยาบาลจะตรวจสอบข้อมูลและใส่ HN ให้ก่อนเปิดให้บันทึกค่า</p>
+    <p class="hint center">ส่วนสูงใช้คำนวณ BMI · พยาบาลจะตรวจสอบข้อมูลและใส่ ${hnLabel()} ให้ก่อนเปิดให้บันทึกค่า</p>
     <div class="notice red">ระบบนี้ไม่ใช่ช่องทางฉุกเฉิน หากมีอาการรุนแรง โทร 1669</div>
   </main>
   <div class="footer-bar"><button class="btn btn-primary btn-block" id="submit">ส่งข้อมูลลงทะเบียน</button></div>`);
@@ -444,6 +450,8 @@ function viewRegister() {
     const f = $('#reg');
     const data = Object.fromEntries(new FormData(f).entries());
     if (!data.firstName || !data.lastName || !data.birthDate || !data.phone) return toast('กรุณากรอกข้อมูลให้ครบ');
+    // ชื่อภาษาญี่ปุ่น/จีน เจ้าหน้าที่อ่านไม่ได้ → ให้กรอกเป็นตัวอักษรภาษาอังกฤษ
+    if (/[\u3040-\u30ff\u3400-\u9fff\uff00-\uffef\uac00-\ud7af]/.test(data.firstName + data.lastName)) return toast('กรุณากรอกชื่อเป็นตัวอักษรภาษาอังกฤษ');
     if (!gender) return toast('กรุณาเลือกเพศ');
     const h = data.heightCm ? Number(data.heightCm) : null;
     if (h !== null && !(h >= 50 && h <= 250)) return toast('กรุณาตรวจสอบส่วนสูง (50–250 cm)');
@@ -1693,7 +1701,7 @@ async function viewExport() {
     $('#report').innerHTML = `
       <header class="r-head"><div class="brand small"><span class="logo">${ICON.pulse('#FFFFFF', 16)}</span>${APP_NAME}</div>
         <h1>รายงานค่าสุขภาพ</h1>
-        <p><b>${esc(`${p.firstName || ''} ${p.lastName || ''}`.trim())}</b> · HN ${esc(p.hn || '')}${HOSPITAL_NAME ? ` · ${esc(HOSPITAL_NAME)}` : ''}</p>
+        <p><b>${esc(`${p.firstName || ''} ${p.lastName || ''}`.trim())}</b> · ${hnLabel(true)} ${esc(p.hn || '')}${HOSPITAL_NAME ? ` · ${esc(HOSPITAL_NAME)}` : ''}</p>
         <p class="muted">${esc(fmtShort(new Date(start)))} – ${esc(fmtShort(new Date(end)))} ${new Date(end).getFullYear() + (getLang() === 'th' ? 543 : 0)} · สร้างเมื่อ ${esc(fmtDT(new Date()))}</p></header>
       ${sections || '<div class="empty">ไม่มีข้อมูลในช่วงนี้</div>'}
       <p class="hint">ใช้ประกอบการดูแลร่วมกับแพทย์ ไม่ใช้แทนการวินิจฉัย</p>`;
