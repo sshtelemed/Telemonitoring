@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261229c';
+} from './gas-firebase.js?v=20261229e';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261229c';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261229e';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261229c';
+} from './evaluate.js?v=20261229e';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -1720,6 +1720,50 @@ function lineChart({ title, unit, series, lines = [], yMin, yMax, start, end, W 
   return `${out}</svg>${legend}`;
 }
 
+// ============================================================
+// รายงานสำหรับพิมพ์ / บันทึก PDF (แพทย์เปิดดูในระบบโรงพยาบาล): หัวกระดาษมีโลโก้ + ข้อมูลคนไข้ + สรุปตัวเลขสี
+// ============================================================
+const RP_LOGO = '<svg width="40" height="40" viewBox="0 0 48 48" fill="none" stroke="#2577B3" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M24 40S6 29.5 6 17.5A9.5 9.5 0 0 1 24 12a9.5 9.5 0 0 1 18 5.5C42 29.5 24 40 24 40z" fill="#E2F1F9"/><path d="M11 24h7l3-6 5 12 3-6h8"/></svg>';
+const RP_COLORS = ['blue', 'teal', 'violet', 'orange', 'rose', 'green'];
+function fillReportHead(p, docsName) {
+  const box = $('#rpHead'); if (!box) return;
+  const now = new Date();
+  const range = ($('#rangeLabel')?.textContent || '').replace(/^แสดงข้อมูล\s*/, '') || '–';
+  const team = (p.careTeam || []).map((u) => docsName.get(u)).filter(Boolean).join(', ');
+  const progs = [...new Set([...metricsOf(p).map((x) => METRIC_TEXT[x]), ...(p.programs || []).filter((x) => x === 'food' || x === 'cgm').map((x) => PROGRAM_TEXT[x])])].filter(Boolean);
+  const tiles = $$('#main section.panel:not([hidden]):not(.no-print)').map((sec) => {
+    const title = sec.querySelector('.panel-head h2')?.childNodes[0]?.textContent?.trim();
+    const sum = sec.querySelector('.panel-head [id$="Sum"]')?.textContent?.trim();
+    return title && sum ? [title, sum] : null;
+  }).filter(Boolean).slice(0, 6);
+  const next = $('#nextAppt')?.textContent?.trim();
+  box.innerHTML = `
+    <div class="rp-top">
+      <div class="rp-brand"><span class="rp-logo">${RP_LOGO}</span><div><b>Telemonitoring</b><small>${HOSP || 'สมิติเวช ศรีราชา'} · Telemedicine</small></div></div>
+      <div class="rp-title"><b>รายงานผลการติดตามสุขภาพที่บ้าน</b><small>ช่วงข้อมูล ${esc(range)}</small><small>พิมพ์เมื่อ ${esc(fmtDT(now))}${S.staff?.name ? ` · โดย ${esc(S.staff.name)}` : ''}</small></div>
+    </div>
+    <div class="rp-patient">
+      <div class="rp-name"><b>${esc(fullName(p))}</b><span>HN ${esc(p.hn || '–')}</span></div>
+      <div class="rp-meta">
+        <span><i>วันเกิด</i>${esc(fmtBirth(p.birthDate) || '–')}</span>${p.gender ? `<span><i>เพศ</i>${esc(GENDER_TEXT[p.gender] || '')}</span>` : ''}
+        ${p.heightCm ? `<span><i>ส่วนสูง</i>${p.heightCm} cm</span>` : ''}<span><i>แพทย์ผู้ดูแล</i>${esc(team || '–')}</span>
+        ${progs.length ? `<span><i>ติดตาม</i>${esc(progs.join(' · '))}</span>` : ''}${next ? `<span class="wide"><i>นัด</i>${esc(next.replace(/^นัดครั้งถัดไป:\s*/, ''))}</span>` : ''}
+        ${RX.length ? `<span class="wide"><i>อินซูลินที่สั่ง</i>${RX.map((r) => `${esc(insulinName(r))} ${r.units} ยูนิต`).join(' · ')}</span>` : ''}
+      </div>
+    </div>
+    ${tiles.length ? `<div class="rp-tiles">${tiles.map(([t, v], i) => `<div class="rp-tile ${RP_COLORS[i % RP_COLORS.length]}"><span>${esc(t)}</span><b>${esc(v)}</b></div>`).join('')}</div>` : ''}`;
+}
+function printReport(p, docsName) {
+  fillReportHead(p, docsName);
+  // ชื่อไฟล์ PDF เริ่มต้น: Telemonitoring_HN_ชื่อ_วันที่
+  const old = document.title; const d = new Date(); const z = (x) => String(x).padStart(2, '0');
+  document.title = `Telemonitoring_${p.hn || ''}_${fullName(p).replace(/\s+/g, '_')}_${d.getFullYear() + 543}${z(d.getMonth() + 1)}${z(d.getDate())}`;
+  const restore = () => { document.title = old; window.removeEventListener('afterprint', restore); };
+  window.addEventListener('afterprint', restore);
+  window.print();
+  setTimeout(restore, 3000);
+}
+
 async function viewPatient(pid) {
   shell('patients', '<div class="empty">กำลังโหลด…</div>');
   const [pSnap] = await Promise.all([getDoc(doc(db, 'patients', pid)).catch(() => null), loadDoctors().catch(() => {})]);
@@ -1733,6 +1777,7 @@ async function viewPatient(pid) {
   const panel = (id, title) => `<section class="panel" id="${id}Panel" hidden><div class="panel-head"><h2>${title}</h2><span class="muted small" id="${id}Sum"></span></div><div class="panel-body chart" id="${id}Chart"></div></section>`;
 
   $('#main').innerHTML = `
+    <header class="rp print-only" id="rpHead"></header>
     <div class="page-head">
       <div style="display:flex;gap:14px;align-items:flex-start"><img id="pAvatar" alt="" hidden style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none"><div><h1 style="display:flex;align-items:center;gap:6px">${starBtn(p.id)}${esc(fullName(p))}</h1>
         <span class="sub">${p.lang && p.lang !== 'th' ? `<b>ใช้แอปภาษา${esc(LANG_TEXT[p.lang] || p.lang)}</b> · ` : ''}HN ${esc(p.hn)} · ${esc(fmtBirth(p.birthDate))}${p.gender ? ` · ${esc(GENDER_TEXT[p.gender] || '')}` : ''} · โทร ${esc(p.phone || '–')} ${p.heightCm ? `· สูง ${p.heightCm} cm` : ''}</span>
@@ -1757,6 +1802,7 @@ async function viewPatient(pid) {
       <div class="range-pick" id="rangePick" hidden><span class="small">ตั้งแต่</span>${thaiDateHtml('rFrom', dateInput(new Date(Date.now() - 29 * 86400000)))}<span class="small">ถึง</span>${thaiDateHtml('rTo', dateInput(new Date()))}<button class="btn btn-primary btn-sm" id="rangeGo">ดูข้อมูล</button></div>
       <span class="muted small" id="rangeLabel"></span></div>
     <div id="vDetail" class="no-print" aria-live="polite"></div>
+    <div class="rp-foot print-only" style="order:999">เอกสารนี้สร้างจากระบบ Telemonitoring · ข้อมูลผู้ป่วยเป็นความลับ ใช้เพื่อการรักษาเท่านั้น</div>
     ${panel('bp', 'ความดันโลหิต <span class="unit">mmHg</span>')}
     ${panel('pulse', 'ชีพจร <span class="unit">ครั้ง/นาที</span>')}
     <section class="panel" id="gPanel"><div class="panel-head"><h2>ตารางน้ำตาลรายวัน <span class="unit">mg/dL</span></h2>
@@ -1782,7 +1828,7 @@ async function viewPatient(pid) {
         <div class="panel-body"><div id="notes"><span class="muted">กำลังโหลด…</span></div>
           <div class="no-print" style="display:flex;flex-direction:column;gap:8px"><textarea class="search" id="noteText" rows="3" maxlength="2000" placeholder="เพิ่มบันทึก…" aria-label="เพิ่มบันทึก"></textarea>
           <button class="btn btn-primary" id="addNote" style="align-self:flex-end">บันทึก</button></div></div></section>
-      <section class="panel aside"><div class="panel-head"><h2>ทีมดูแล</h2></div><div class="panel-body">
+      <section class="panel aside rp-hide"><div class="panel-head"><h2>ทีมดูแล</h2></div><div class="panel-body">
         <div>${(p.careTeam || []).map((u) => `<div>${esc(docsName.get(u) || (u === S.user.uid ? S.staff.name : 'แพทย์'))}</div>`).join('') || '<span class="muted">ยังไม่ได้ระบุแพทย์</span>'}</div>
         ${(p.programs || []).includes('cgm') ? `<div class="small"><b>CGM</b> · ${cgm.active === false ? 'หยุดติดตาม' : 'กำลังติดตาม'}${cgm.enrolledAt ? ` · ลงทะเบียน ${esc(cgm.enrolledAt)}` : ''}</div>` : ''}
         ${isNurse() && p.status === 'active' ? '<button class="btn btn-danger btn-sm no-print" id="unlink">ยกเลิกการผูก LINE</button>' : ''}
@@ -1790,7 +1836,10 @@ async function viewPatient(pid) {
     </div>`;
 
   let days = 30;
-  $('#print').addEventListener('click', () => window.print());
+  $('#print').addEventListener('click', () => printReport(p, docsName));
+  const onBeforePrint = () => fillReportHead(p, docsName);
+  window.addEventListener('beforeprint', onBeforePrint);
+  S.unsubs.push(() => window.removeEventListener('beforeprint', onBeforePrint));
   $('#edit')?.addEventListener('click', () => editPatient(p));
   $('#delPatient')?.addEventListener('click', () => deletePatientDialog(p));
   $('#record').addEventListener('click', () => recordForPatient(p, () => loadPatientData(p, days)));

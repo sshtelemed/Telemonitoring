@@ -416,3 +416,46 @@ a.tile-link:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(20,
 a.tile-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* โลโก้หัวใจ (เหมือนหน้าเปิดแอปคนไข้) */
 .brand .logo { background: #fff; border: 1px solid #D6E6F2; box-shadow: 0 2px 6px rgba(37,119,179,.12); }
+
+/* ---------- รายงานพิมพ์ / PDF (สี + โลโก้หัวกระดาษ) ---------- */
+.print-only { display: none !important; }
+@media print {
+  @page { size: A4; margin: 11mm 10mm 12mm; }
+  html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: #fff !important; }
+  .print-only { display: block !important; }
+  #main { gap: 12px; }
+  .page-head, .range-bar { display: none !important; }
+  .rp { font-family: var(--font); color: #0F3D5E; }
+  .rp-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 0 0 10px; border-bottom: 3px solid #2577B3; }
+  .rp-brand { display: flex; align-items: center; gap: 10px; }
+  .rp-logo { width: 52px; height: 52px; border-radius: 14px; background: #fff; border: 1.5px solid #CFE2F1; display: grid; place-items: center; }
+  .rp-brand b { display: block; font-size: 20px; font-weight: 800; letter-spacing: .2px; color: #0F3D5E; }
+  .rp-brand small { display: block; font-size: 11px; color: #5B7A92; }
+  .rp-title { text-align: right; }
+  .rp-title b { display: block; font-size: 17px; color: #2577B3; }
+  .rp-title small { display: block; font-size: 10.5px; color: #5B7A92; }
+  .rp-patient { margin-top: 10px; background: linear-gradient(90deg, #EAF4FB, #F6FAFD); border: 1px solid #CFE2F1; border-radius: 10px; padding: 10px 14px; }
+  .rp-name { display: flex; align-items: baseline; gap: 14px; }
+  .rp-name b { font-size: 19px; }
+  .rp-name span { font-size: 13px; font-weight: 700; color: #fff; background: #2577B3; border-radius: 999px; padding: 1px 10px; }
+  .rp-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px 16px; margin-top: 6px; font-size: 11.5px; }
+  .rp-meta span.wide { grid-column: 1 / -1; }
+  .rp-meta i { font-style: normal; color: #5B7A92; margin-right: 6px; }
+  .rp-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .rp-tile { border-radius: 10px; padding: 8px 12px; border-left: 5px solid; }
+  .rp-tile span { display: block; font-size: 10.5px; color: #4A6378; }
+  .rp-tile b { display: block; font-size: 12.5px; margin-top: 2px; }
+  .rp-tile.blue { background: #EAF4FB; border-color: #2577B3; } .rp-tile.teal { background: #E6F6F3; border-color: #1F8A70; }
+  .rp-tile.violet { background: #F1ECFB; border-color: #7A4FC4; } .rp-tile.orange { background: #FDF1E6; border-color: #D2561F; }
+  .rp-tile.rose { background: #FBEAF2; border-color: #B8327A; } .rp-tile.green { background: #EDF7E9; border-color: #3A8F2C; }
+  .panel { border: 1px solid #D6E4F0 !important; border-radius: 10px; overflow: hidden; box-shadow: none !important; break-inside: auto; }
+  .panel:has(.chart) { break-inside: avoid; }
+  .panel-head { background: linear-gradient(90deg, #EAF4FB, #fff 70%) !important; border-bottom: 1px solid #D6E4F0 !important; padding: 8px 14px !important; }
+  .panel-head h2 { color: #0F3D5E; font-size: 14px; border-left: 4px solid #2577B3; padding-left: 8px; }
+  table thead th { background: #2577B3 !important; color: #fff !important; font-weight: 600; }
+  table tbody tr:nth-child(even) td { background: #F5F9FD; }
+  table td, table th { padding-top: 5px !important; padding-bottom: 5px !important; }
+  tr.sum-row td, .gsum td { background: #EEF6EA !important; }
+  .rp-hide { display: none !important; }
+  .rp-foot { text-align: center; font-size: 10px; color: #7A93A8; border-top: 1px solid #D6E4F0; padding-top: 6px; }
+}

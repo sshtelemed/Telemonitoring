@@ -7,14 +7,14 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
   getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth, cachedDocs, peekCached, editCached,
-} from './gas-firebase.js?v=20261229c';
+} from './gas-firebase.js?v=20261229e';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261229c';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261229e';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261229c';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261229c';
+} from './evaluate.js?v=20261229e';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261229e';
 // คำว่า HN: คนไข้อาจไม่เข้าใจ จึงแสดงคำเต็มตามภาษาที่เลือก (สลับภาษาแล้วเปลี่ยนตามทันทีด้วย CSS)
 function hnLabel(short = false) {
   const th = short ? 'HN' : 'เลขประจำตัวผู้ป่วย (HN)';
@@ -427,7 +427,7 @@ function viewRegister() {
         <span>ยินยอมให้โรงพยาบาลเก็บและใช้ข้อมูลสุขภาพที่บันทึก เพื่อการดูแลรักษาโดยทีมแพทย์และพยาบาล</span></label>
     </form>
     <p class="hint center">ส่วนสูงใช้คำนวณ BMI · พยาบาลจะตรวจสอบข้อมูลและใส่ ${hnLabel()} ให้ก่อนเปิดให้บันทึกค่า</p>
-    <div class="notice red">ระบบนี้ไม่ใช่ช่องทางฉุกเฉิน หากมีอาการรุนแรง โทร 1669</div>
+    <div class="notice red">ระบบนี้ไม่ใช่ช่องทางฉุกเฉิน หากมีอาการรุนแรง โทรห้องฉุกเฉิน 038-324111</div>
   </main>
   <div class="footer-bar"><button class="btn btn-primary btn-block" id="submit">ส่งข้อมูลลงทะเบียน</button></div>`);
   bindLang();
@@ -854,8 +854,8 @@ async function showResult(entries, source, send) {
     <div id="chatState"></div>
     ${top.level === 'critical' ? `
       <div class="notice blue">พยาบาล Tele ได้รับแจ้งแล้ว จะติดต่อกลับในเวลาทำการ ระหว่างนี้นั่งพัก 5 นาทีแล้ววัดซ้ำ และทำตามคำแนะนำที่แพทย์ให้ไว้</div>
-      <div class="notice red"><b>ระบบนี้ไม่ใช่ช่องทางฉุกเฉิน</b> หากเจ็บหน้าอก ปวดศีรษะรุนแรง แขนขาอ่อนแรง พูดไม่ชัด หายใจลำบาก ใจสั่น เหงื่อแตก หรือหมดสติ โทร 1669 ทันที</div>
-      <a class="btn btn-danger btn-block" href="tel:1669">โทร 1669 ฉุกเฉิน</a>${tel}` : ''}
+      <div class="notice red"><b>ระบบนี้ไม่ใช่ช่องทางฉุกเฉิน</b> หากเจ็บหน้าอก ปวดศีรษะรุนแรง แขนขาอ่อนแรง พูดไม่ชัด หายใจลำบาก ใจสั่น เหงื่อแตก หรือหมดสติ ให้โทรห้องฉุกเฉินทันที 038-324111</div>
+      <a class="btn btn-danger btn-block" href="tel:038324111">โทรห้องฉุกเฉิน 038-324111</a>${tel}` : ''}
     ${top.level === 'warning' && isInsulin ? '<div class="notice blue">ระบบแจ้งพยาบาลแล้ว พยาบาลจะติดต่อกลับเพื่อตรวจสอบการใช้ยาค่ะ</div>' : ''}
     ${top.level === 'warning' && !isInsulin && !sym ? '<div class="notice blue">ค่านี้อยู่นอกเกณฑ์ พยาบาลจะเห็นในระบบ นั่งพัก 15–30 นาทีแล้ววัดซ้ำ หากมีอาการผิดปกติ ส่งข้อความถึงพยาบาลได้ค่ะ</div>' : ''}
     ${top.level === 'warning' && sym ? '<div class="notice blue">พยาบาลจะเห็นข้อมูลและรูปที่ส่ง และติดต่อกลับค่ะ</div>' : ''}
