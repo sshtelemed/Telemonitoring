@@ -7,14 +7,14 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
   getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth, cachedDocs, peekCached, editCached,
-} from './gas-firebase.js?v=20261229b';
+} from './gas-firebase.js?v=20261229c';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261229b';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261229c';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261229b';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261229b';
+} from './evaluate.js?v=20261229c';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261229c';
 // คำว่า HN: คนไข้อาจไม่เข้าใจ จึงแสดงคำเต็มตามภาษาที่เลือก (สลับภาษาแล้วเปลี่ยนตามทันทีด้วย CSS)
 function hnLabel(short = false) {
   const th = short ? 'HN' : 'เลขประจำตัวผู้ป่วย (HN)';
@@ -783,6 +783,9 @@ function vitalLines(v) {
     default: return [];
   }
 }
+// เกณฑ์ส่งข้อความความดันเข้าแชทพยาบาล (หน้าจอยังแสดงสีเฝ้าระวังตามเกณฑ์ปกติ 140/90)
+const CHAT_BP_SYS = 160;
+const CHAT_BP_DIA = 90;
 function chatTextFor(results, local = false) {
   const worst = results.reduce((a, b) => ((b.level === 'critical' || (b.level === 'warning' && a.level === 'normal')) ? b : a), results[0]);
   const d = results[0].takenAt || new Date();
@@ -832,7 +835,9 @@ async function showResult(entries, source, send) {
   const tel = HOSPITAL_PHONE ? `<a class="btn btn-outline btn-block" href="tel:${esc(HOSPITAL_PHONE)}">โทรหาโรงพยาบาล</a>` : '';
   const abnormal = top.level !== 'normal';
   // คนไข้ต่างชาติ: ส่วนแรกเป็นภาษาของคนไข้ ตามด้วยภาษาไทยให้พยาบาลอ่าน
-  const chatText = !abnormal ? '' : getLang() === 'th' ? chatTextFor(results)
+  // ส่งข้อความเข้าแชทพยาบาล (@sshtele): ความดันส่งเมื่อ ตัวบน ≥ 160 หรือ ตัวล่าง ≥ 90 · ค่าอื่นส่งเมื่อผิดปกติ
+  const toChat = results.some((r) => r.level !== 'normal' && (r.type !== 'bp' || Number(r.values?.sys) >= CHAT_BP_SYS || Number(r.values?.dia) >= CHAT_BP_DIA));
+  const chatText = !toChat ? '' : getLang() === 'th' ? chatTextFor(results)
     : `${chatTextFor(results, true).split('\n').map((l) => T(l)).join('\n')}\n\n— ภาษาไทย (สำหรับพยาบาล) —\n${chatTextFor(results)}`;
   const isInsulin = top.type === 'insulin';
 
@@ -873,7 +878,16 @@ async function showResult(entries, source, send) {
     });
   };
   const saved = run();
-  if (abnormal) {
+  if (abnormal && !toChat) {
+    // ความดันเฝ้าระวังแต่ยังไม่ถึงเกณฑ์ส่งแชท: ไม่ส่งเอง แต่ให้คนไข้กดส่งเองได้ถ้าต้องการ
+    setTimeout(() => {
+      const box = $('#chatState'); if (!box) return;
+      const txt = getLang() === 'th' ? chatTextFor(results) : `${chatTextFor(results, true).split('\n').map((l) => T(l)).join('\n')}\n\n— ภาษาไทย (สำหรับพยาบาล) —\n${chatTextFor(results)}`;
+      box.innerHTML = '<button class="btn btn-outline btn-block" id="toChat">ส่งค่านี้ให้พยาบาลในแชท LINE</button>';
+      $('#toChat')?.addEventListener('click', () => openNurseChat(txt));
+    }, 0);
+  }
+  if (toChat) {
     // ส่งเข้าแชทพร้อมกับการบันทึก ไม่ต้องรอกัน
     sendToChat(chatText).then((sent) => {
       const box = $('#chatState');

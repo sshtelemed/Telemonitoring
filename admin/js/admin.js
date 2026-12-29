@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261229b';
+} from './gas-firebase.js?v=20261229c';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261229b';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261229c';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261229b';
+} from './evaluate.js?v=20261229c';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -242,7 +242,8 @@ function modal(title, body, buttons = [['ปิด', 'cancel']], opts = {}) {
 // ---------- icons ----------
 const ic = (paths, c = 'currentColor') => `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 const ICON = {
-  logo: '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg>',
+  // โลโก้เดียวกับหน้าเปิดแอปคนไข้ (หัวใจ + เส้นชีพจร)
+  logo: '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 48 48" fill="none" stroke="#2577B3" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 40S6 29.5 6 17.5A9.5 9.5 0 0 1 24 12a9.5 9.5 0 0 1 18 5.5C42 29.5 24 40 24 40z" fill="#E2F1F9"/><path d="M11 24h7l3-6 5 12 3-6h8"/></svg>',
   dash: ic('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
   reg: ic('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>'),
   people: ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>'),
@@ -427,6 +428,7 @@ function route() {
     case 'dashboard': return isNurse() ? viewDashboard() : viewPatients();
     case 'registrations': return isNurse() ? viewRegistrations() : viewPatients();
     case 'patients': return viewPatients();
+    case 'today': return isNurse() ? viewToday(id) : viewPatients();
     case 'patient': return viewPatient(id);
     case 'appointments': return viewAppointments();
     case 'staff': return S.role === 'admin' ? viewStaff() : viewPatients();
@@ -925,6 +927,43 @@ function startRegWatch() {
 }
 
 // ============================================================
+// บันทึกวันนี้: ใครบันทึกอะไร เมื่อไร (เปิดจากช่อง "บันทึกวันนี้" / "เฝ้าระวังวันนี้" ในภาพรวม)
+// ============================================================
+async function viewToday(level) {
+  const today = startOfDay();
+  const LV = [['all', 'ทั้งหมด'], ['abn', 'ผิดปกติ'], ['warning', 'เฝ้าระวัง'], ['critical', 'วิกฤต'], ['normal', 'ปกติ']];
+  let f = LV.some((x) => x[0] === level) ? level : 'all';
+  shell('dashboard', `
+    <div class="page-head"><div><h1>บันทึกวันนี้</h1><span class="sub">${esc(today.toLocaleDateString('th-TH', { dateStyle: 'full' }))} · <span id="tdSum">กำลังโหลด…</span></span></div>
+      <a class="btn" href="#/dashboard">‹ กลับภาพรวม</a></div>
+    <div class="fchips" id="tdF" role="group" aria-label="กรองตามระดับ"></div>
+    <section class="panel"><div class="table-wrap"><table><thead><tr><th>เวลา</th><th>คนไข้</th><th>รายการ</th><th>ค่าที่บันทึก</th><th>ระดับ</th><th>บันทึกโดย</th></tr></thead>
+      <tbody id="tdBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
+  let rows; let byId;
+  try {
+    const [pats, snap] = await Promise.all([loadPatients(), getDocs(query(collection(db, 'vitals'), where('takenAt', '>=', Timestamp.fromDate(today)), orderBy('takenAt', 'desc'), limit(1000)))]);
+    byId = new Map(pats.map((p) => [p.id, p]));
+    rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch (err) { console.error(err); if ($('#tdBody')) $('#tdBody').innerHTML = `<tr><td colspan="6">${loadFail(err)}</td></tr>`; return; }
+  if (!$('#tdBody')) return;
+  const match = (v, k) => k === 'all' || (k === 'abn' ? v.level === 'warning' || v.level === 'critical' : (v.level || 'normal') === k);
+  const draw = () => {
+    $('#tdF').innerHTML = LV.map(([k, l]) => `<button class="fchip" data-k="${k}" aria-pressed="${f === k}">${l} <b>${rows.filter((v) => match(v, k)).length}</b></button>`).join('');
+    $$('#tdF [data-k]').forEach((b) => b.addEventListener('click', () => { f = b.dataset.k; history.replaceState(null, '', f === 'all' ? '#/today' : `#/today/${f}`); draw(); }));
+    const list = rows.filter((v) => match(v, f));
+    $('#tdSum').textContent = `${rows.length} ครั้ง จาก ${new Set(rows.map((v) => v.patientId)).size} คน`;
+    $('#tdBody').innerHTML = list.map((v) => {
+      const p = byId.get(v.patientId);
+      return `<tr><td class="muted">${fmtTime(toDate(v.takenAt))}</td>
+        <td>${p ? `<a href="#/patient/${p.id}" style="text-decoration:none;color:inherit"><div style="font-weight:600">${esc(fullName(p))}</div><div class="muted small">HN ${esc(p.hn || '')}</div></a>` : '<span class="muted">–</span>'}</td>
+        <td>${esc(METRIC_TEXT[v.type] || v.type)}</td><td>${vitalText(v)}${v.level !== 'normal' && v.reasons?.length ? `<div class="small muted">${esc(v.reasons.join(' · '))}</div>` : ''}</td>
+        <td><span class="tag ${v.level || 'normal'}">${LEVEL_TEXT[v.level || 'normal']}</span></td><td class="muted small">${esc(SOURCE_TEXT[v.source] || '')}</td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="empty">ไม่มีรายการ</td></tr>';
+  };
+  draw();
+}
+
+// ============================================================
 // ภาพรวม (พยาบาล / Admin)
 // ============================================================
 async function viewDashboard() {
@@ -932,18 +971,18 @@ async function viewDashboard() {
   shell('dashboard', `
     <div class="page-head"><div><h1>ภาพรวมวันนี้</h1><span class="sub">${esc(today.toLocaleDateString('th-TH', { dateStyle: 'full' }))}</span></div></div>
     <section class="tiles" id="kpi">
-      <div class="tile t-blue"><span class="label">คนไข้ที่ติดตาม</span><span class="num" id="k1">–</span></div>
-      <div class="tile t-green"><span class="label">บันทึกวันนี้</span><span class="num" id="k2">–</span></div>
-      <div class="tile t-red"><span class="label">รอรับทราบ</span><span class="num" id="k3">–</span></div>
-      <div class="tile t-orange"><span class="label">เฝ้าระวังวันนี้</span><span class="num" id="k4">–</span></div>
-      <div class="tile t-slate"><span class="label">ขาดบันทึก &gt; 3 วัน</span><span class="num" id="k5">–</span></div>
-      <div class="tile t-blue"><span class="label">คำขอลงทะเบียน</span><span class="num" id="k6">–</span></div>
+      <a class="tile t-blue tile-link" href="#/patients" data-pf="active" title="ดูรายชื่อคนไข้ที่ใช้งาน"><span class="label">คนไข้ที่ติดตาม</span><span class="num" id="k1">–</span></a>
+      <a class="tile t-green tile-link" href="#/today" title="ดูว่าวันนี้ใครบันทึกบ้าง"><span class="label">บันทึกวันนี้</span><span class="num" id="k2">–</span></a>
+      <a class="tile t-red tile-link" href="#critPanel" data-scroll="critPanel" title="ดูรายการรอรับทราบ"><span class="label">รอรับทราบ</span><span class="num" id="k3">–</span></a>
+      <a class="tile t-orange tile-link" href="#/today/warning" title="ดูค่าเฝ้าระวังวันนี้"><span class="label">เฝ้าระวังวันนี้</span><span class="num" id="k4">–</span></a>
+      <a class="tile t-slate tile-link" href="#/patients" data-pf="stale" title="ดูคนไข้ที่ไม่ได้บันทึกเกิน 3 วัน"><span class="label">ขาดบันทึก &gt; 3 วัน</span><span class="num" id="k5">–</span></a>
+      <a class="tile t-blue tile-link" href="#/registrations" title="ดูคำขอลงทะเบียน"><span class="label">คำขอลงทะเบียน</span><span class="num" id="k6">–</span></a>
     </section>
     <section class="panel"><div class="panel-head"><h2>นัดวันนี้</h2><span class="muted small" id="apToday"></span><a href="#/appointments" class="small">ดูนัดทั้งหมด</a></div>
       <div class="table-wrap"><table><thead><tr><th>เวลา</th><th>คนไข้</th><th>ประเภท</th><th>แพทย์</th><th>สถานะ</th><th></th></tr></thead><tbody id="apDash"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>
     <section class="panel" id="sensorDue" hidden><div class="panel-head"><h2>เซนเซอร์ CGM ใกล้หมดอายุ / หมดอายุแล้ว</h2><span class="muted small">ภายใน 2 วัน</span></div>
       <div class="table-wrap"><table><thead><tr><th>คนไข้</th><th>รอบที่</th><th>วันที่ติด</th><th>หมดอายุ</th><th>สถานะ</th></tr></thead><tbody id="sensorBody"></tbody></table></div></section>
-    <section class="panel"><div class="panel-head"><h2>รอรับทราบ · ค่าวิกฤต และอินซูลินไม่ตรงที่สั่ง</h2><span class="muted small">อัปเดตอัตโนมัติ</span></div>
+    <section class="panel" id="critPanel"><div class="panel-head"><h2>รอรับทราบ · ค่าวิกฤต และอินซูลินไม่ตรงที่สั่ง</h2><span class="muted small">อัปเดตอัตโนมัติ</span></div>
       <div class="table-wrap"><table><thead><tr><th>สถานะ</th><th>คนไข้</th><th>ค่าที่บันทึก</th><th>เวลา</th><th></th></tr></thead><tbody id="critBody"><tr><td colspan="5" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>
     <div class="row">
       <section class="panel grow"><div class="panel-head"><h2>เฝ้าระวังวันนี้</h2></div>
@@ -951,6 +990,9 @@ async function viewDashboard() {
       <section class="panel aside"><div class="panel-head"><h2>ขาดบันทึกเกิน 3 วัน</h2></div><div class="panel-body" id="missing"><span class="muted">กำลังโหลด…</span></div></section>
     </div>`);
 
+  // กดช่องสรุปตัวเลข → ไปหน้าที่เกี่ยวข้อง
+  $$('#kpi [data-pf]').forEach((a) => a.addEventListener('click', () => sessionStorage.setItem('tm-pfilter', a.dataset.pf)));
+  $$('#kpi [data-scroll]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); $('#' + a.dataset.scroll)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
   // ยิงคำขอทั้งหมดพร้อมกัน (รวมเป็นคำขอเดียวไปเซิร์ฟเวอร์) แล้วค่อยวาดเมื่อรายชื่อคนไข้มาถึง
   const tsToday = Timestamp.fromDate(today);
   const patientsP = loadPatients();
@@ -1273,6 +1315,7 @@ const APPT_RANGES = {
   month: ['เดือนนี้', () => { const d = startOfDay(); d.setDate(1); const e = new Date(d); e.setMonth(e.getMonth() + 1); return [d, Math.round((e - d) / 86400000)]; }],
   lastmonth: ['เดือนที่แล้ว', () => { const e = startOfDay(); e.setDate(1); const d = new Date(e); d.setMonth(d.getMonth() - 1); return [d, Math.round((e - d) / 86400000)]; }],
   overdue: ['ยังไม่บันทึกผล', () => [new Date(startOfDay().getTime() - 60 * 86400000), 60]],
+  all: ['ทั้งหมด', () => [new Date(startOfDay().getTime() - 730 * 86400000), 730 + 400]], // ย้อนหลัง 2 ปี ถึงล่วงหน้า 400 วัน
 };
 const AF = { range: 'today', status: 'all', doctor: 'all', from: null, to: null };
 
@@ -1280,8 +1323,8 @@ async function viewAppointments() {
   shell('appointments', `
     <div class="page-head"><div><h1>นัดหมาย</h1><span class="sub" id="apSub"></span></div>
       <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">${isNurse() && APPT_REMINDERS ? '<button class="btn" id="apRemind">ส่ง LINE เตือนนัดพรุ่งนี้</button>' : ''}<button class="btn" id="apCsv">ส่งออก Excel</button><button class="btn" id="apPrint">พิมพ์</button><button class="btn btn-primary" id="apAdd">+ เพิ่มนัด</button></div></div>
-    <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${Object.entries(APPT_RANGES).map(([k, [l]]) => `<button data-range="${k}" aria-pressed="${AF.range === k}">${l}</button>`).join('')}
-      <button data-range="custom" aria-pressed="${AF.range === 'custom'}">เลือกวันที่</button></div>
+    <div class="seg no-print" role="group" aria-label="ช่วงเวลา">${Object.entries(APPT_RANGES).filter(([k]) => k !== 'all').map(([k, [l]]) => `<button data-range="${k}" aria-pressed="${AF.range === k}">${l}</button>`).join('')}
+      <button data-range="custom" aria-pressed="${AF.range === 'custom'}">เลือกวันที่</button><button data-range="all" aria-pressed="${AF.range === 'all'}">นัดหมายทั้งหมด</button></div>
     <div class="filters no-print">
       <label class="field inline" id="customBox" ${AF.range === 'custom' ? '' : 'hidden'}>ตั้งแต่ <input type="date" id="apFrom" value="${dateInput(AF.from || startOfDay())}"> ถึง <input type="date" id="apTo" value="${dateInput(AF.to || startOfDay())}"></label>
       <label class="field inline">สถานะ <select id="apStatus"><option value="all">ทั้งหมด</option>${Object.entries(APPT_STATUS).map(([k, l]) => `<option value="${k}" ${AF.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
