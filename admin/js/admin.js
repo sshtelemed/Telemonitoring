@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261229a';
+} from './gas-firebase.js?v=20261229b';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261229a';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261229b';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261229a';
+} from './evaluate.js?v=20261229b';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -392,6 +392,13 @@ function shell(active, inner) {
   }
 }
 
+// ข้อความเมื่อโหลดไม่สำเร็จ: บอกสาเหตุจริง + ปุ่มลองใหม่ (เดิมขึ้นแค่ "โหลดไม่สำเร็จ")
+function loadFail(err) {
+  const m = errMsg(err) || 'ไม่ทราบสาเหตุ';
+  const hint = /เข้าสู่ระบบใหม่/.test(m) ? 'กด "ออกจากระบบ" แล้วเข้าสู่ระบบใหม่'
+    : /เชื่อมต่อ/.test(m) ? 'ตรวจสอบอินเทอร์เน็ต แล้วกดลองใหม่' : 'ถ้าลองใหม่แล้วยังไม่ได้ ส่งภาพหน้าจอนี้ให้ผู้ดูแลระบบ';
+  return `<div class="empty">โหลดไม่สำเร็จ: ${esc(m)}<br><span class="muted small">${hint}</span><br><button class="btn btn-sm" style="margin-top:8px" onclick="location.reload()">ลองใหม่</button></div>`;
+}
 // หมดเวลาการใช้งาน: คำขอที่ค้างอยู่จะล้มพร้อมกัน ไม่ต้องแจ้งเป็นข้อผิดพลาด แค่บอกครั้งเดียวที่หน้าเข้าสู่ระบบ
 let expiredShown = 0;
 window.addEventListener('unhandledrejection', (e) => {
@@ -627,7 +634,7 @@ async function viewSales() {
   try {
     const snap = await getDocs(query(collection(db, 'sales'), where('at', '>=', Timestamp.fromMillis(from6)), where('at', '<', Timestamp.fromMillis(monthEnd))));
     sales = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => toDate(b.at) - toDate(a.at));
-  } catch (err) { console.error(err); $('#byCat').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; return; }
+  } catch (err) { console.error(err); $('#byCat').innerHTML = loadFail(err); return; }
   const live = sales.filter((x) => !x.voided);
   const inMonth = live.filter((x) => { const t = toDate(x.at).getTime(); return t >= monthStart && t < monthEnd; });
   const sumKind = (arr, k) => arr.reduce((t, x) => t + (x.items || []).filter((i) => i.kind === k).reduce((a, i) => a + i.amount, 0), 0);
@@ -974,7 +981,7 @@ async function viewDashboard() {
       }).join('') || '<tr><td colspan="5" class="empty">ไม่มีรายการรอรับทราบ</td></tr>';
       $$('[data-ack]').forEach((b) => b.addEventListener('click', () => ackVital(b.dataset.ack)));
     }),
-    (err) => { console.error(err); $('#critBody').innerHTML = '<tr><td colspan="5" class="empty">โหลดไม่สำเร็จ</td></tr>'; },
+    (err) => { console.error(err); $('#critBody').innerHTML = `<tr><td colspan="5">${loadFail(err)}</td></tr>`; },
   ));
 
   S.unsubs.push(onSnapshot(
@@ -1299,7 +1306,7 @@ async function viewAppointments() {
     const to = new Date(from.getTime() + days * 86400000);
     $('#apBody').innerHTML = '<tr><td colspan="6" class="empty">กำลังโหลด…</td></tr>';
     let list;
-    try { list = await loadAppointments(from, to); } catch (err) { console.error(err); $('#apBody').innerHTML = '<tr><td colspan="6" class="empty">โหลดไม่สำเร็จ</td></tr>'; return; }
+    try { list = await loadAppointments(from, to); } catch (err) { console.error(err); $('#apBody').innerHTML = `<tr><td colspan="6">${loadFail(err)}</td></tr>`; return; }
     if (AF.range === 'overdue') list = list.filter(isOverdue);
     if (AF.doctor !== 'all') list = list.filter((a) => (AF.doctor === 'none' ? !a.doctorId : a.doctorId === AF.doctor));
     const all = list;
@@ -1463,7 +1470,7 @@ async function loadSensors(p) {
       const x = list.find((y) => y.id === b.dataset.sensor);
       if (await sensorDialog(p, x)) loadSensors(p);
     }));
-  } catch (err) { console.error(err); box.innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
+  } catch (err) { console.error(err); box.innerHTML = loadFail(err); }
 }
 
 async function loadPatientAppts(p) {
@@ -1542,7 +1549,7 @@ async function viewPatients() {
     <tbody id="pBody"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody></table></div></section>`);
   let patients = [];
   try { patients = await loadPatients(); }
-  catch (err) { console.error(err); $('#pBody').innerHTML = '<tr><td colspan="6" class="empty">โหลดไม่สำเร็จ</td></tr>'; return; }
+  catch (err) { console.error(err); $('#pBody').innerHTML = `<tr><td colspan="6">${loadFail(err)}</td></tr>`; return; }
 
   // โน้ตต่อคนไข้ (แสดงไอคอน 📝 ในรายชื่อ)
   const noteCount = new Map();
@@ -2145,7 +2152,7 @@ async function loadMealTable(p, start, glu, t, end = Date.now()) {
     const snap = await getDocs(query(collection(db, 'meals'), where('patientId', '==', p.id),
       where('eatenAt', '>=', Timestamp.fromMillis(start)), where('eatenAt', '<=', Timestamp.fromMillis(dayEnd(end))), orderBy('eatenAt', 'desc'), limit(500)));
     meals = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  } catch (err) { console.error(err); if (box) box.innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; return []; }
+  } catch (err) { console.error(err); if (box) box.innerHTML = loadFail(err); return []; }
   const days = new Map();
   for (const m of meals) {
     const d = toDate(m.eatenAt); const k = dayKey(d);
@@ -2206,7 +2213,7 @@ async function loadMeals(p, day, glu) {
         return dlg;
       });
     });
-  } catch (err) { console.error(err); $('#meals').innerHTML = '<div class="empty">โหลดไม่สำเร็จ</div>'; }
+  } catch (err) { console.error(err); $('#meals').innerHTML = loadFail(err); }
 }
 
 // ---------- โน้ตทีม: สื่อสาร / ส่งเวรระหว่างเจ้าหน้าที่ (คนไข้มองไม่เห็น ไม่ออกในหน้าพิมพ์) ----------
