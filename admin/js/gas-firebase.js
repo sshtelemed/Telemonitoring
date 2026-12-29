@@ -74,7 +74,10 @@ function flush() {
   post({ action: 'batch', token: session?.token, ops: q.map((x) => x.body) })
     .then((results) => q.forEach((x, i) => {
       try { x.resolve(unwrap(results[i] || { ok: false })); } catch (e) { x.reject(e); }
-    }), (err) => q.forEach((x) => x.reject(err)));
+    }), (err) => {
+      if (/เข้าสู่ระบบใหม่/.test(err.message || '')) clearSession(); // หมดเวลาการใช้งาน → กลับหน้าเข้าสู่ระบบ
+      q.forEach((x) => x.reject(err));
+    });
 }
 
 // เพิ่มทุกครั้งที่มีการเขียน ใช้ให้หน้าเว็บรู้ว่าแคชเก่าแล้ว
@@ -219,6 +222,19 @@ function toUser(s) {
     getIdToken: async () => s.token,
   };
 }
+// เจ้าหน้าที่: ตรวจว่าการเข้าสู่ระบบที่จำไว้ยังใช้ได้ (ตอนเปิดหน้า และตอนกลับมาที่แท็บหลังไม่ได้ใช้นาน)
+// ถ้าหมดเวลาแล้ว กลับหน้าเข้าสู่ระบบ แทนที่จะแสดงข้อมูลว่างเปล่า
+let lastVerify = 0;
+function verifyStaffSession() {
+  if (!session?.token || !['admin', 'nurse', 'doctor'].includes(session.role)) return;
+  lastVerify = Date.now();
+  api('me').catch(() => { /* หมดเวลา: api จัดการพากลับหน้าเข้าสู่ระบบแล้ว · เน็ตหลุด: ไม่ต้องทำอะไร */ });
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastVerify > 5 * 60000) verifyStaffSession();
+  });
+}
 function emit(u) { currentUser = u; authCbs.forEach((cb) => cb(u)); }
 
 export const getAuth = () => ({ get currentUser() { return currentUser; } });
@@ -226,7 +242,7 @@ export function onAuthStateChanged(_a, cb) {
   authCbs.add(cb);
   (async () => {
     // ใช้ session ที่จำไว้ได้ทันที ไม่ต้องรอตรวจกับเซิร์ฟเวอร์ (ถ้าหมดอายุ คำขอแรกจะพากลับหน้าเข้าสู่ระบบเอง)
-    if (session?.role && ['admin', 'nurse', 'doctor'].includes(session.role)) currentUser = toUser(session);
+    if (session?.role && ['admin', 'nurse', 'doctor'].includes(session.role)) { currentUser = toUser(session); verifyStaffSession(); }
     cb(currentUser);
   })();
   return () => authCbs.delete(cb);
