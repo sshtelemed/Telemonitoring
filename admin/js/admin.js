@@ -7,12 +7,12 @@ import {
   getFirestore, doc, getDoc, updateDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   onSnapshot, getCountFromServer, serverTimestamp, Timestamp,
   getFunctions, httpsCallable, getStorage, ref as sRef, getDownloadURL, writeEpoch, setRememberLogin,
-} from './gas-firebase.js?v=20261230a';
+} from './gas-firebase.js?v=20261230b';
 
-import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261230a';
+import { firebaseConfig, REGION, HOSPITAL_NAME, APPT_REMINDERS } from './config.js?v=20261230b';
 import {
   GLUCOSE_SLOTS, INSULIN_SLOTS, INSULIN_KINDS, MEALS, METRICS, VITAL_TYPES, mergeThresholds, metricsOf, insulinName, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261230a';
+} from './evaluate.js?v=20261230b';
 
 const APP_NAME = 'Telemonitoring';
 
@@ -819,18 +819,44 @@ function tone(c, freq, at, dur, vol) {
   g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
   o.connect(g); g.connect(c.destination); o.start(at); o.stop(at + dur + 0.05);
 }
-/** warning = เสียงกริ๊ง 2 จังหวะ · critical = เสียงเตือนเร่งด่วน 3 จังหวะ × 2 รอบ */
+// คลื่นเหลี่ยมแบบนุ่ม (ฮาร์มอนิกคี่ 3 ตัว) — เสียงบี๊บแหลมชัด เหมือนตัวอย่างแบบ 3
+function beepWave(c) {
+  if (!ALERT.wave) ALERT.wave = c.createPeriodicWave(new Float32Array(6), new Float32Array([0, 1, 0, 1 / 3, 0, 1 / 5]));
+  return ALERT.wave;
+}
+function alertOut(c) {
+  if (!ALERT.out) { const comp = c.createDynamicsCompressor(); comp.threshold.value = -12; comp.ratio.value = 6; comp.connect(c.destination); ALERT.out = comp; }
+  return ALERT.out;
+}
+function sqBeep(c, freq, at, dur, vol) {
+  const o = c.createOscillator(); const g = c.createGain();
+  o.setPeriodicWave(beepWave(c)); o.frequency.value = freq;
+  g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(vol, at + 0.004);
+  g.gain.setValueAtTime(vol, at + dur - 0.02); g.gain.linearRampToValueAtTime(0.0001, at + dur);
+  o.connect(g); g.connect(alertOut(c)); o.start(at); o.stop(at + dur + 0.02);
+}
+// กริ่งติ๊ง-ต่อง (เสียงระฆังหลายชั้น ค่อยๆ จางลง) — แบบ 5
+function bell(c, freq, at, vol) {
+  [[1, 1], [2, 0.45], [3, 0.25], [4.2, 0.12]].forEach(([m, a]) => {
+    const o = c.createOscillator(); const g = c.createGain();
+    o.type = 'sine'; o.frequency.value = freq * m;
+    g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(vol * a, at + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + 1.1 / (1 + m * 0.6));
+    o.connect(g); g.connect(alertOut(c)); o.start(at); o.stop(at + 1.2);
+  });
+}
+/** critical = บี๊บรัวๆ สลับสูงต่ำ ~4 วินาที (แบบ 3) · reg = กริ่งติ๊งต่อง 3 รอบ (แบบ 5) · warning = กริ๊งสั้น 2 จังหวะ */
 function playAlert(level = 'warning') {
   if (!ALERT.on) return;
   const c = audioCtx();
   if (!c || c.state !== 'running') return;
   const t = c.currentTime + 0.05;
   if (level === 'critical') {
-    [0, 0.9].forEach((r) => [0, 0.22, 0.44].forEach((d) => tone(c, 988, t + r + d, 0.16, 0.25)));
+    for (let i = 0; i < 40; i++) sqBeep(c, i % 2 ? 2400 : 1700, t + i * 0.11, 0.08, 0.5);
   } else if (level === 'reg') {
-    [523, 659, 784].forEach((f, i) => tone(c, f, t + i * 0.18, 0.4, 0.15)); // คำขอลงทะเบียนใหม่: เสียงไล่ขึ้น 3 โน้ต
+    for (let r = 0; r < 3; r++) { bell(c, 1318, t + r * 1.5, 0.6); bell(c, 1046, t + r * 1.5 + 0.38, 0.6); }
   } else {
-    tone(c, 784, t, 0.35, 0.18); tone(c, 1047, t + 0.28, 0.5, 0.18);
+    tone(c, 784, t, 0.35, 0.22); tone(c, 1047, t + 0.28, 0.5, 0.22);
   }
 }
 function beep() { playAlert('critical'); }
