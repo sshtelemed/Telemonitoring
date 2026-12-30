@@ -482,3 +482,12 @@ img[data-ph].ready { animation: phIn .25s ease; }
 [data-only] { display: none; }
 html[lang="th"] [data-only="th"], html[lang="en"] [data-only="en"], html[lang="ja"] [data-only="ja"] { display: inline; }
 html[lang="th"] .only-foreign { display: none; }
+
+/* เลือกรูป: ถ่ายรูป หรือ เลือกจากคลังรูป */
+.photo-drop { cursor: default; padding: 16px 12px; }
+.photo-drop .pick-row { display: flex; gap: 10px; width: 100%; justify-content: center; flex-wrap: wrap; margin-top: 6px; }
+.photo-drop .pick-btn { position: relative; flex: 1 1 140px; max-width: 220px; white-space: nowrap; font-size: 15px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px; cursor: pointer; }
+.photo-drop .pick-btn input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.photo-drop img#dropText { width: 100%; height: 220px; object-fit: cover; border-radius: 12px; }
+.scan-alt { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; margin: 8px 0 4px; padding: 10px; border-radius: 12px; border: 1.5px dashed #9FD0EA; background: #F4FAFE; color: #1B5E8F; font-size: 15px; font-weight: 600; cursor: pointer; }
+.scan-alt input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; }

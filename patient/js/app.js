@@ -7,14 +7,14 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, limit, getDocs,
   serverTimestamp, Timestamp, getFunctions, httpsCallable,
   getStorage, ref as sRef, uploadBytes, getDownloadURL, restoreLineAuth, cachedDocs, peekCached, editCached,
-} from './gas-firebase.js?v=20261229e';
+} from './gas-firebase.js?v=20261230a';
 
-import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261229e';
+import { firebaseConfig, REGION, LIFF_ID, OA_BASIC_ID, HOSPITAL_PHONE, HOSPITAL_NAME, SEND_TO_CHAT } from './config.js?v=20261230a';
 import {
   evaluateVital, calcBmi, mergeThresholds, metricsOf, insulinName, suggestGlucoseSlot, suggestInsulinSlot,
   GLUCOSE_SLOTS, INSULIN_SLOTS, MEALS, VITAL_TYPES, SYMPTOM_TYPES, SYMPTOM_OPTS,
-} from './evaluate.js?v=20261229e';
-import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261229e';
+} from './evaluate.js?v=20261230a';
+import { initI18n, getLang, setLang, adoptLang, LOCALE, LANGS, T } from './i18n.js?v=20261230a';
 // คำว่า HN: คนไข้อาจไม่เข้าใจ จึงแสดงคำเต็มตามภาษาที่เลือก (สลับภาษาแล้วเปลี่ยนตามทันทีด้วย CSS)
 function hnLabel(short = false) {
   const th = short ? 'HN' : 'เลขประจำตัวผู้ป่วย (HN)';
@@ -207,6 +207,7 @@ const ICON = {
   o2: (c) => svg('<rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="9" cy="12" r="2.2"/><path d="M15 10.5h2l-2 3h2"/>', c, 20),
   syringe: (c) => svg('<path d="M18 2l4 4M16 4l4 4M19 5l-9 9M7 11l6 6M4 20l3.5-3.5M8.5 9.5l6 6-3 3-6-6z"/>', c, 20),
   scan: (c, s = 22) => svg('<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="8" y="9" width="8" height="6" rx="1"/>', c, s),
+  image: (c, s = 20) => svg('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-8 8.5"/>', c, s, 2),
   camera: (c, s = 36) => svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', c, s, s < 30 ? 2 : 1.6),
   download: (c) => svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', c, 18),
   user: (c) => `<svg aria-hidden="true" width="52" height="52" viewBox="0 0 24 24" fill="${c}"><circle cx="12" cy="8.5" r="4"/><path d="M4 20c1.4-4 4.4-6 8-6s6.6 2 8 6z"/></svg>`,
@@ -487,7 +488,18 @@ function viewPending() {
 // ============================================================
 // ถ่ายรูปหน้าจอเครื่องวัด → อ่านตัวเลข (OCR)
 // ============================================================
-const scanInput = (kind) => `<input type="file" accept="image/*" capture="environment" class="vh" data-scan="${kind}" aria-label="ถ่ายรูปหน้าจอเครื่องวัด">`;
+const scanInput = (kind, cam = true) => `<input type="file" accept="image/*" ${cam ? 'capture="environment" ' : ''}class="vh" data-scan="${kind}" aria-label="${cam ? 'ถ่ายรูปหน้าจอเครื่องวัด' : 'เลือกรูปจากคลังรูป'}">`;
+// เลือกรูปได้ 2 ทาง: ถ่ายรูปใหม่ (เปิดกล้อง) หรือเลือกจากคลังรูปในมือถือ
+const scanAlt = (kind) => `<label class="scan-alt">${ICON.image('#1B5E8F', 18)} <span>เลือกรูปจากคลัง</span>${scanInput(kind, false)}</label>`;
+function photoPicker(label) {
+  return `<div class="photo-drop" id="drop">
+      <span id="dropText" style="display:flex;flex-direction:column;align-items:center;gap:6px">${ICON.camera('#1B5E8F')}<b>${esc(label)}</b></span>
+      <div class="pick-row">
+        <label class="btn btn-primary pick-btn">${ICON.camera('#FFFFFF', 20)}<span>ถ่ายรูป</span><input type="file" id="fileCam" accept="image/*" capture="environment" class="vh" aria-label="ถ่ายรูป"></label>
+        <label class="btn btn-outline pick-btn">${ICON.image('#1B5E8F', 20)}<span>เลือกจากคลังรูป</span><input type="file" id="file" accept="image/*" class="vh" aria-label="เลือกจากคลังรูป"></label>
+      </div>
+    </div>`;
+}
 
 function bindScan() {
   $$('[data-scan]').forEach((inp) => inp.addEventListener('change', async (e) => {
@@ -541,7 +553,7 @@ function prefillBanner(p) {
 const noteField = () => '<label class="field">หมายเหตุ / อาการที่อยากแจ้ง (ถ้ามี)<textarea id="note" maxlength="300" rows="2" placeholder="เช่น เวียนหัว ปวดศีรษะ ลืมทานยา"></textarea></label>';
 const SCAN_SUB = { bp: 'ระบบอ่านค่าตัวบน ตัวล่าง และชีพจรให้', glucose: 'ระบบอ่านค่าน้ำตาลให้', weight: 'ระบบอ่านน้ำหนักให้', temp: 'ระบบอ่านอุณหภูมิให้', spo2: 'ระบบอ่านค่าออกซิเจนและชีพจรให้' };
 const scanButton = (kind) => (state.ocr
-  ? `<label class="scan-card"><span class="ic">${ICON.camera('#FFFFFF', 28)}</span><span><b>ถ่ายรูปหน้าจออุปกรณ์</b><small>${esc(SCAN_SUB[kind] || 'ระบบอ่านตัวเลขให้')}</small></span>${scanInput(kind)}</label>` : '');
+  ? `<label class="scan-card"><span class="ic">${ICON.camera('#FFFFFF', 28)}</span><span><b>ถ่ายรูปหน้าจออุปกรณ์</b><small>${esc(SCAN_SUB[kind] || 'ระบบอ่านตัวเลขให้')}</small></span>${scanInput(kind)}</label>${scanAlt(kind)}` : '');
 
 // ============================================================
 // วันนี้
@@ -574,7 +586,7 @@ async function viewHome() {
     <span class="hello-side"><button class="lang-btn" id="langBtn" aria-label="ภาษา · Language" data-notr>${ICON.globe('#1B5E8F')}${LANGS.find((l) => l.id === getLang()).short}</button>
     <span class="avatar" data-notr>${state.avatar ? `<img src="${esc(state.avatar)}" alt="">` : initials}</span></span></header>
   <main class="content">
-    ${canScan ? `<label class="scan-hero"><span class="ic">${ICON.scan('#FFFFFF', 26)}</span><span><b>ถ่ายรูปอุปกรณ์</b></span>${scanInput('auto')}</label>` : ''}
+    ${canScan ? `<label class="scan-hero"><span class="ic">${ICON.scan('#FFFFFF', 26)}</span><span><b>ถ่ายรูปอุปกรณ์</b></span>${scanInput('auto')}</label>${scanAlt('auto')}` : ''}
     <section class="panel">
       <div class="panel-title"><h2>บันทึกค่า</h2></div>
       <div class="action-grid">${actions.map(([id, label, ic, cls]) =>
@@ -1157,10 +1169,7 @@ function viewFood() {
       ${MEALS.map((m) => `<button data-meal="${m.id}" aria-pressed="${m.id === meal}">${m.label}</button>`).join('')}
     </div>
     <section class="panel">
-      <label class="photo-drop" id="drop">
-        <span id="dropText" style="display:flex;flex-direction:column;align-items:center;gap:6px">${ICON.camera('#1B5E8F')}<b>ถ่ายรูปอาหาร</b><span class="muted">หรือเลือกจากคลังรูป</span></span>
-        <input type="file" id="file" accept="image/*" capture="environment" aria-label="ถ่ายรูปหรือเลือกรูปอาหาร">
-      </label>
+      ${photoPicker('รูปอาหาร')}
       <label class="field">คำบรรยาย (ไม่บังคับ)<textarea id="caption" maxlength="500" placeholder="เช่น ข้าวต้มปลา ไข่ต้ม 1 ฟอง กาแฟไม่ใส่น้ำตาล"></textarea></label>
       <label class="field">เวลาที่ทาน<input id="eatenAt" type="datetime-local" value="${localInputValue()}" max="${localInputValue()}"></label>
     </section>
@@ -1177,15 +1186,17 @@ function viewFood() {
     $('#save').textContent = `บันทึกมื้อ${mealLabel(meal)}`;
   }));
 
-  $('#file').addEventListener('change', async (e) => {
+  const onMealFile = async (e) => {
     const f = e.target.files?.[0];
+    e.target.value = '';
     if (!f) return;
     try {
       photo = await compressImage(f);
       const url = URL.createObjectURL(photo);
       $('#dropText').outerHTML = `<img id="dropText" src="${url}" alt="รูปอาหารที่เลือก">`;
     } catch (err) { toast(err.message); }
-  });
+  };
+  $('#file').addEventListener('change', onMealFile); $('#fileCam').addEventListener('change', onMealFile);
 
   $('#save').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
@@ -1602,10 +1613,7 @@ function viewSymptom(kind) {
   render(`
   ${topbar(f.title)}
   <main class="content no-nav">
-    <label class="photo-drop" id="drop">
-      <span id="dropText" style="display:flex;flex-direction:column;align-items:center;gap:6px">${ICON.camera('#1B5E8F')}<b>${esc(f.photoLabel)}</b><span class="muted">หรือเลือกจากคลังรูป</span></span>
-      <input type="file" id="file" accept="image/*" capture="environment" aria-label="${esc(f.photoLabel)}">
-    </label>
+    ${photoPicker(f.photoLabel)}
     <section class="panel">${fields}</section>
     <section class="panel">${timeField('เวลาที่บันทึก')}${noteField()}<p class="hint">${esc(f.hint)}</p></section>
   </main>
@@ -1616,14 +1624,16 @@ function viewSymptom(kind) {
     $$(`[data-${k}]`).forEach((x) => x.setAttribute('aria-checked', String(x === b)));
   })));
   $('#pain')?.addEventListener('input', (e) => { val.pain = Number(e.target.value); $('#painVal').textContent = `${val.pain}/10`; });
-  $('#file').addEventListener('change', async (e) => {
+  const onSymFile = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
       photo = await compressImage(file);
       $('#dropText').outerHTML = `<img id="dropText" src="${URL.createObjectURL(photo)}" alt="รูปที่เลือก">`;
     } catch (err) { toast(err.message); }
-  });
+  };
+  $('#file').addEventListener('change', onSymFile); $('#fileCam').addEventListener('change', onSymFile);
   $('#save').addEventListener('click', (e) => {
     try {
       let values;
